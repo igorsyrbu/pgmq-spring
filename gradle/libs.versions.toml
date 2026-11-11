@@ -10,7 +10,7 @@
 
 [versions]
 # Build-time only
-spotless = "8.0.0"
+spotless = "8.11.0"
 
 [plugins]
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
