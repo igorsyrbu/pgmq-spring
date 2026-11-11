@@ -19,7 +19,7 @@ cd pgmq-spring
 ./gradlew build
 ```
 
-The first run pulls `ghcr.io/pgmq/pg17-pgmq:v1.13.0` (~400 MB) and takes a few
+The first run pulls `ghcr.io/pgmq/pg17-pgmq:v1.13.1` (~400 MB) and takes a few
 minutes. Later runs reuse it.
 
 ## Building and testing
@@ -38,7 +38,7 @@ and the latest before a release:
 
 ```bash
 ./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg17-pgmq:v1.5.1   # minimum supported
-./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg18-pgmq:v1.13.0  # latest, newest PG
+./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg18-pgmq:v1.13.1  # latest, newest PG
 ```
 
 If you touch anything that reads PGMQ's catalog or its composite types, run both.
@@ -48,7 +48,7 @@ that works on 1.13 can fail on 1.5.
 ### Testing against other Boot versions
 
 ```bash
-./gradlew build -PspringBootVersion=4.1.1
+./gradlew build -PspringBootVersion=4.1.2
 ./gradlew build -PtestJavaVersion=21
 ```
 

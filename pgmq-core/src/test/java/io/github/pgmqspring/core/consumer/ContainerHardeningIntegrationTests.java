@@ -27,6 +27,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -378,6 +380,56 @@ class ContainerHardeningIntegrationTests {
 
         await().atMost(Duration.ofSeconds(20)).until(() -> !seen.isEmpty());
         assertThat(seen).containsOnly(queue);
+    }
+
+    @Test
+    void aHandlerThatLeavesItsThreadInterruptedDoesNotEndThePollLoop() {
+        String queue = newQueue("stray_interrupt");
+        ConcurrentLinkedQueue<String> handled = new ConcurrentLinkedQueue<>();
+
+        PgmqMessageListenerContainer<String> container =
+                this.containers.start(PgmqMessageListenerContainer.builder(pgmq, queue, String.class)
+                        .options(ConsumerOptions.builder().pollDelay(Duration.ofMillis(50)).build())
+                        .handler((message) -> {
+                            handled.add(message.payload());
+                            Thread.currentThread().interrupt();
+                        })
+                        .build());
+
+        pgmq.send(queue, "first");
+        await().atMost(Duration.ofSeconds(20)).until(() -> handled.size() == 1);
+        pgmq.send(queue, "second");
+
+        // Well inside the 30s visibility timeout: both were acknowledged, not redelivered.
+        await().atMost(Duration.ofSeconds(15)).until(() -> countRows("pgmq.q_" + queue) == 0);
+        assertThat(handled).hasSize(2);
+        assertThat(container.isRunning()).isTrue();
+    }
+
+    @Test
+    void aHandlerCanStopItsOwnContainerWithoutWaitingOutTheShutdownTimeout() {
+        String queue = newQueue("self_stop");
+        AtomicLong stopTookMillis = new AtomicLong(-1);
+        AtomicReference<PgmqMessageListenerContainer<String>> self = new AtomicReference<>();
+
+        self.set(this.containers.start(PgmqMessageListenerContainer.builder(pgmq, queue, String.class)
+                .options(ConsumerOptions.builder()
+                        .pollDelay(Duration.ofMillis(50))
+                        .shutdownTimeout(Duration.ofSeconds(30))
+                        .build())
+                .handler((message) -> {
+                    long startedAt = System.nanoTime();
+                    self.get().stop();
+                    stopTookMillis.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
+                })
+                .build()));
+
+        pgmq.send(queue, "stop");
+
+        await().atMost(Duration.ofSeconds(20)).until(() -> stopTookMillis.get() >= 0);
+        assertThat(stopTookMillis.get()).isLessThan(10_000);
+        assertThat(self.get().isRunning()).isFalse();
+        await().atMost(Duration.ofSeconds(20)).until(() -> countRows("pgmq.q_" + queue) == 0);
     }
 
     @Test

@@ -32,6 +32,7 @@ import io.github.pgmqspring.core.QueueInfo;
 import io.github.pgmqspring.core.QueueKind;
 import io.github.pgmqspring.core.QueueMetrics;
 import io.github.pgmqspring.core.QueueNames;
+import io.github.pgmqspring.core.TopicBinding;
 import io.github.pgmqspring.core.convert.PayloadConverter;
 
 /**
@@ -218,6 +219,73 @@ public interface PgmqOperations {
      * because PGMQ's {@code send_batch} takes a single one.
      */
     List<Long> sendMessages(String queue, List<OutboundMessage> messages, SendOptions options);
+
+    // ---------------------------------------------------------------------
+    // Topic routing
+    // ---------------------------------------------------------------------
+
+    /**
+     * Sends a payload to every queue bound to a pattern that matches {@code routingKey}.
+     *
+     * @return the number of queues the message was sent to; zero when no binding matches
+     * @see #sendTopic(String, Object, SendOptions)
+     */
+    int sendTopic(String routingKey, Object payload);
+
+    /**
+     * Sends a payload, with headers and/or a delay, to every queue bound to a pattern that matches
+     * {@code routingKey}: PGMQ's fan-out.
+     *
+     * <p>Each matching queue gets its own copy, all in one statement, so the fan-out is atomic and
+     * joins the caller's transaction like any other send. A routing key that matches no binding
+     * sends nothing and returns zero; it is not an error. PGMQ returns the number of queues rather
+     * than message ids, so {@link PgmqClientListener#onSent} is not called for topic sends.
+     *
+     * <p>A delivery time is turned into a delay inside the database, rounded up to whole seconds,
+     * because {@code pgmq.send_topic} takes only a delay. Requires PGMQ 1.11.0 or later.
+     *
+     * @param routingKey dot-separated segments of letters, digits, hyphens and underscores, such
+     *     as {@code orders.eu.created}
+     * @return the number of queues the message was sent to
+     * @throws io.github.pgmqspring.core.UnsupportedPgmqFeatureException if the installed PGMQ
+     *     does not provide topic routing
+     */
+    int sendTopic(String routingKey, Object payload, SendOptions options);
+
+    /** As {@link #sendTopic(String, Object, SendOptions)}, for an already-serialized JSON document. */
+    int sendTopicRaw(String routingKey, String json, SendOptions options);
+
+    /**
+     * Binds a queue to a topic pattern, so that it receives the messages sent to matching routing
+     * keys. Binding the same pattern to the same queue again does nothing.
+     *
+     * <p>In a pattern {@code *} matches exactly one segment and {@code #} zero or more:
+     * {@code orders.*.created} matches {@code orders.eu.created}, and {@code orders.#} matches
+     * everything under {@code orders}. PGMQ does not check that the queue exists; a send to a
+     * binding whose queue is missing fails. Requires PGMQ 1.11.0 or later.
+     *
+     * @throws io.github.pgmqspring.core.UnsupportedPgmqFeatureException if the installed PGMQ
+     *     does not provide topic routing
+     */
+    void bindTopic(String pattern, String queue);
+
+    /**
+     * Removes a binding.
+     *
+     * @return {@code true} if the binding existed
+     */
+    boolean unbindTopic(String pattern, String queue);
+
+    /** Lists every topic binding. */
+    List<TopicBinding> listTopicBindings();
+
+    /** Lists the topic bindings of one queue. */
+    List<TopicBinding> listTopicBindings(String queue);
+
+    /**
+     * The queues a message sent to {@code routingKey} would reach, without sending anything.
+     */
+    List<String> queuesRoutedBy(String routingKey);
 
     // ---------------------------------------------------------------------
     // Reading

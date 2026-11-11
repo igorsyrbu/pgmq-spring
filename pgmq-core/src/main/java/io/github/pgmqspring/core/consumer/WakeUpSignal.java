@@ -77,7 +77,7 @@ final class WakeUpSignal {
             return true;
         }
         catch (InterruptedException ex) {
-            // Restore the flag: the poll loop checks it and exits.
+            // Restore the flag: the poll loop decides whether it means a stop.
             Thread.currentThread().interrupt();
             return false;
         }

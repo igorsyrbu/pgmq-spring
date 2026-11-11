@@ -48,7 +48,7 @@ public final class PgmqContainerSupport {
      * Default image: the newest supported PGMQ release. Run the suite against the oldest,
      * {@code v1.5.1}, as well.
      */
-    public static final String DEFAULT_IMAGE = "ghcr.io/pgmq/pg17-pgmq:v1.13.0";
+    public static final String DEFAULT_IMAGE = "ghcr.io/pgmq/pg17-pgmq:v1.13.1";
 
     private static final AtomicInteger QUEUE_SEQUENCE = new AtomicInteger();
 

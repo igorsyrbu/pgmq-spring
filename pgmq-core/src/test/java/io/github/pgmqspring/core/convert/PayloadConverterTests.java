@@ -42,6 +42,13 @@ class PayloadConverterTests {
 
     @ParameterizedTest
     @MethodSource("converters")
+    void ignoresPropertiesTheTargetTypeDoesNotHave(PayloadConverter converter) {
+        String json = "{\"id\":\"A-1\",\"quantity\":3,\"tags\":[],\"addedLater\":true}";
+        assertThat(converter.fromJson(json, Order.class)).isEqualTo(new Order("A-1", 3, List.of()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("converters")
     void roundTripsARecord(PayloadConverter converter) {
         Order order = new Order("A-1", 3, List.of("x", "y"));
         String json = converter.toJson(order);

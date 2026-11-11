@@ -25,7 +25,7 @@ defined.
 ```bash
 # Skip this if the container is still running from another sample.
 docker run -d --name pgmq -e POSTGRES_PASSWORD=postgres -p 5432:5432 \
-    ghcr.io/pgmq/pg17-pgmq:v1.13.0
+    ghcr.io/pgmq/pg17-pgmq:v1.13.1
 
 
 ./gradlew :samples:sample-quickstart-declarative:run

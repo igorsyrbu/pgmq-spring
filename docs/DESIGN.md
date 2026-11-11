@@ -14,7 +14,7 @@ every setting see [CONFIGURATION.md](CONFIGURATION.md).
 | Spring Framework | 7.0.x, managed identically by both Boot minors |
 | Java | 17 baseline; tested on 17, 21 and 25 |
 | Jackson | 3 (`tools.jackson`, Boot's default), with Jackson 2 supported as a fallback |
-| PGMQ | 1.5.0 minimum; tested on 1.5.1 and 1.13.0 |
+| PGMQ | 1.5.0 minimum; tested on 1.5.1 and 1.13.1 |
 
 The library compiles against the **oldest** supported Boot minor so that one jar runs on all of
 them. Spring Boot 3.x is out of scope: it sits on a different Framework generation and is out of
@@ -197,6 +197,10 @@ alternative is silent loss. Following from that:
   back and is a failure of the attempt.
 - **A stop is not a failure.** A handler interrupted because it outlasted the shutdown timeout,
   and a poll interrupted by stopping, touch nothing and record no failure or poll error.
+- **Only a stop ends a polling loop.** A handler that returns with its thread's interrupt flag set
+  - restoring it after catching `InterruptedException` is the usual idiom - would otherwise end
+  the loop silently and fail its acknowledgement whenever the pool has to wait. While the container
+  runs, the flag is cleared after the handler, with a warning.
 - **A handler that settles and then throws** keeps its settlement outside a transaction; the
   failure action is not applied on top of it. Inside a transaction the rollback undoes the
   settlement, and the failure action applies.
@@ -287,7 +291,9 @@ one slow refresh never delays another batch's.
 
 With `batchAcknowledgements`, a single-message handler's successful messages are collected and
 deleted (or archived) with one statement when the polled batch is done, or earlier at
-`ackBatchSize`, and always before the next poll. A pending message is settled on its lease only
+`ackBatchSize`, and always before the next poll. Without `extendLease` nothing refreshes the
+read's lease, so pending acknowledgements are also flushed once half the visibility timeout has
+passed since the batch was read, rather than held until the lease has lapsed. A pending message is settled on its lease only
 when the flush is sent, not when its handler returns: settling earlier would stop refreshing it,
 and a lease that lapsed before the flush would hand an already-handled message to another
 consumer. A failed flush is an unexpected failure like any other - nothing is touched, and the
@@ -313,7 +319,10 @@ reads support long polling.
 
 - A container is a `SmartLifecycle` with a phase just below the default, so it stops before most
   other beans. `stop(Runnable)` drains asynchronously, so a context's containers drain in
-  parallel; a blocking `stop()` that arrives meanwhile waits for that drain.
+  parallel; a blocking `stop()` that arrives meanwhile waits for that drain. A `stop()` called by
+  a handler on its own container cannot wait for itself, so it drains asynchronously too.
+- A loop that outlives its stop - its handler ignored the interrupt - ends when the handler
+  returns, even if the container has been started again by then.
 - Polling loops are daemon threads - virtual threads on JDK 21+, which are always daemon. A running
   container therefore holds one idle non-daemon thread, so a consumer-only application stays up,
   as it would with other Spring messaging containers.
@@ -385,7 +394,8 @@ Multi-module Gradle, Groovy DSL, a version catalog and precompiled convention pl
 
 | Not provided | Why |
 |---|---|
-| Topic routing (`bind_topic` / `send_topic`) | Exists from PGMQ 1.10.0, above the 1.5.0 minimum. Capability detection reports it. |
+| Batch topic sends (`send_batch_topic`) | `sendTopic` covers single messages; a batch needs one call per message, in one transaction to stay atomic. |
+| Declarative topic bindings | Bindings are created with `bindTopic`; there is no `pgmq.*` property for them. |
 | Annotation-driven listeners | Containers are beans built with a builder, or declared under `pgmq.consumers`. |
 | Several named clients | `pgmq.datasource` selects one non-primary `DataSource`; more need hand-built `PgmqTemplate`s. |
 | Spring Cloud Stream | PGMQ has no broker-side fan-out or partitions, so most of the binder model would have to be rejected or emulated. |
@@ -394,7 +404,10 @@ Multi-module Gradle, Groovy DSL, a version catalog and precompiled convention pl
 
 ## 5. Known limitations
 
-- **No fan-out.** A message goes to one queue. Broadcast needs PGMQ 1.10+ topic routing.
+- **Fan-out needs PGMQ 1.11.0.** `sendTopic` copies a message to every queue bound to a matching
+  pattern; on older versions a message goes to one queue. PGMQ returns the number of queues, not
+  message ids, so `PgmqClientListener.onSent` and the `sent` meters do not see topic sends, and
+  `send_topic` takes only a delay, so a delivery time is converted to one inside the database.
 - **A batch shares one delay.** `sendMessages` gives each message its own headers, but PGMQ's
   `send_batch` takes one delay or delivery time for the whole batch.
 - **Batch handlers are all-or-nothing.** A throw applies the failure handling to every message in
@@ -414,7 +427,7 @@ Multi-module Gradle, Groovy DSL, a version catalog and precompiled convention pl
 ## 6. Testing
 
 Integration tests run against **real PGMQ containers** through Testcontainers, at both ends of the
-supported range: `-Dpgmq.image` selects the image, and the suite runs on 1.5.1 and 1.13.0.
+supported range: `-Dpgmq.image` selects the image, and the suite runs on 1.5.1 and 1.13.1.
 Features above a version are skipped, not failed, on older images. Awaitility replaces sleeps.
 
 Covered, among others: transactional sends that roll back; uncommitted sends invisible to other

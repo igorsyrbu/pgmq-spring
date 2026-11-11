@@ -17,7 +17,7 @@ There are two ways to get them into another project:
 Run the whole suite. Neither JitPack nor a local publish runs tests.
 
 ```bash
-./gradlew build                                             # everything, on PGMQ 1.13.0
+./gradlew build                                             # everything, on PGMQ 1.13.1
 ./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg17-pgmq:v1.5.1   # the oldest supported PGMQ
 ```
 

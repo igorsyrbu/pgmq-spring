@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.Status;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceInitializationAutoConfiguration;
 import org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration;
 import org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration;
 import org.springframework.boot.micrometer.metrics.autoconfigure.export.simple.SimpleMetricsExportAutoConfiguration;
@@ -111,6 +112,29 @@ class PgmqAutoConfigurationTests {
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(PgmqAutoConfiguration.class))
                 .run((context) -> assertThat(context).doesNotHaveBean(PgmqTemplate.class));
+    }
+
+    @Test
+    void theInitializerRunsAfterDatabaseInitialization() {
+        this.runner.withConfiguration(AutoConfigurations.of(DataSourceInitializationAutoConfiguration.class))
+                .withPropertyValues("spring.sql.init.mode=always")
+                .run((context) -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBeanFactory().getBeanDefinition("pgmqInitializer").getDependsOn())
+                            .contains("dataSourceScriptDatabaseInitializer");
+                });
+    }
+
+    @Test
+    void aCustomClientNeedsNoDataSourceSelectionUnlessTheExtensionIsCreated() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(PgmqAutoConfiguration.class))
+                .withUserConfiguration(TwoDataSourcesAndAClientConfiguration.class)
+                .withPropertyValues("pgmq.create-extension=false")
+                .run((context) -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(PgmqInitializer.class);
+                });
     }
 
     @Test
@@ -536,6 +560,25 @@ class PgmqAutoConfigurationTests {
                 .withPropertyValues("pgmq.metrics.enabled=false")
                 .run((context) -> assertThat(context)
                         .doesNotHaveBean(io.github.pgmqspring.core.micrometer.PgmqMetrics.class));
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoDataSourcesAndAClientConfiguration {
+
+        @Bean(destroyMethod = "")
+        DataSource first() {
+            return new DelegatingDataSource(PgmqContainerSupport.dataSource());
+        }
+
+        @Bean(destroyMethod = "")
+        DataSource second() {
+            return new DelegatingDataSource(PgmqContainerSupport.dataSource());
+        }
+
+        @Bean
+        PgmqOperations pgmq() {
+            return new PgmqTemplate(PgmqContainerSupport.dataSource(), new JacksonPayloadConverter());
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

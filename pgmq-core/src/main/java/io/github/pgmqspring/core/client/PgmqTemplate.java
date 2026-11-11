@@ -64,6 +64,7 @@ import io.github.pgmqspring.core.QueueKind;
 import io.github.pgmqspring.core.QueueMetrics;
 import io.github.pgmqspring.core.QueueNames;
 import io.github.pgmqspring.core.QueueNotFoundException;
+import io.github.pgmqspring.core.TopicBinding;
 import io.github.pgmqspring.core.convert.PayloadConversionException;
 import io.github.pgmqspring.core.convert.PayloadConverter;
 
@@ -110,6 +111,9 @@ public class PgmqTemplate implements PgmqOperations {
 
     private static final RowMapper<Long> FIRST_COLUMN = (rs, rowNum) -> rs.getLong(1);
 
+    private static final RowMapper<TopicBinding> TOPIC_BINDING = (rs, rowNum) -> new TopicBinding(
+            rs.getString("pattern"), rs.getString("queue_name"), rs.getObject("bound_at", OffsetDateTime.class));
+
     // Sends always target the 4-argument overload so exactly one candidate matches.
     private static final String SQL_SEND_DELAY_SECONDS =
             "select * from pgmq.send(?::text, ?::jsonb, ?::jsonb, ?::integer)";
@@ -140,6 +144,27 @@ public class PgmqTemplate implements PgmqOperations {
     private static final String SQL_SEND_BATCH_DELIVER_AT =
             "select * from pgmq.send_batch(?::text, " + PAYLOAD_ARRAY + ", " + JSONB_HEADER_ARRAY + ", ?::timestamptz)";
 
+    private static final String SQL_SEND_TOPIC =
+            "select pgmq.send_topic(?::text, ?::jsonb, ?::jsonb, ?::integer)";
+
+    // send_topic has no timestamptz overload, so the delay is derived in the database, against its clock.
+    private static final String SQL_SEND_TOPIC_DELIVER_AT =
+            "select pgmq.send_topic(?::text, ?::jsonb, ?::jsonb, "
+                    + "greatest(0, ceil(extract(epoch from (?::timestamptz - clock_timestamp()))))::integer)";
+
+    private static final String SQL_BIND_TOPIC = "select pgmq.bind_topic(?::text, ?::text)";
+
+    private static final String SQL_UNBIND_TOPIC = "select pgmq.unbind_topic(?::text, ?::text)";
+
+    private static final String SQL_LIST_TOPIC_BINDINGS =
+            "select pattern, queue_name, bound_at from pgmq.list_topic_bindings() order by pattern, queue_name";
+
+    private static final String SQL_LIST_TOPIC_BINDINGS_OF_QUEUE =
+            "select pattern, queue_name, bound_at from pgmq.list_topic_bindings(?::text) order by pattern";
+
+    private static final String SQL_TEST_ROUTING =
+            "select distinct queue_name from pgmq.test_routing(?::text) order by queue_name";
+
     private static final String SQL_READ = "select * from pgmq.read(?::text, ?::integer, ?::integer, ?::jsonb)";
 
     private static final String SQL_READ_WITH_POLL =
@@ -166,6 +191,9 @@ public class PgmqTemplate implements PgmqOperations {
             "select * from pgmq.read_grouped_rr_with_poll(?::text, ?::integer, ?::integer, ?::integer, ?::integer)";
 
     private static final String SQL_CREATE_FIFO_INDEX = "select pgmq.create_fifo_index(?::text)";
+
+    private static final String SQL_FIFO_INDEX_EXISTS =
+            "select exists (select 1 from pg_indexes where schemaname = 'pgmq' and indexname = ?::text)";
 
     // Queue names are passed lower-cased: enable_notify_insert stores the name as given, while its
     // trigger looks the throttle up by the lower-cased table name, so a mixed-case name would
@@ -253,6 +281,8 @@ public class PgmqTemplate implements PgmqOperations {
     private volatile @Nullable Integer maxBatchSize;
 
     private volatile Map<String, Object> defaultHeaders = Map.of();
+
+    private volatile @Nullable SerializedHeaders serializedDefaultHeaders;
 
     /**
      * Creates a template on the given {@link DataSource}.
@@ -397,6 +427,13 @@ public class PgmqTemplate implements PgmqOperations {
     public void createFifoIndex(String queue) {
         QueueNames.validate(queue);
         requireGroupedReads();
+        // create_fifo_index is IF NOT EXISTS, but still locks the table against writes first, and so
+        // waits behind every open transaction that sent to the queue - on each startup.
+        Boolean exists = onQueue(queue, () -> this.jdbcTemplate.queryForObject(SQL_FIFO_INDEX_EXISTS, Boolean.class,
+                "q_" + QueueNames.normalize(queue) + "_fifo_idx"));
+        if (Boolean.TRUE.equals(exists)) {
+            return;
+        }
         execute(queue, SQL_CREATE_FIFO_INDEX, queue);
     }
 
@@ -521,7 +558,11 @@ public class PgmqTemplate implements PgmqOperations {
 
     @Override
     public List<Long> sendBatch(String queue, List<?> payloads, SendOptions options) {
-        List<String> json = payloads.stream().map(this.payloadConverter::toJson).toList();
+        List<String> json = new ArrayList<>(payloads.size());
+        for (Object payload : payloads) {
+            Assert.notNull(payload, "payloads must not contain null");
+            json.add(this.payloadConverter.toJson(payload));
+        }
         return sendRawBatch(queue, json, options);
     }
 
@@ -558,21 +599,23 @@ public class PgmqTemplate implements PgmqOperations {
         List<String> headers = new ArrayList<>(messages.size());
         boolean anyHeaders = false;
         Map<String, Object> shared = withDefaultHeaders(options.getHeaders());
+        String sharedJson = shared.isEmpty() ? null : this.payloadConverter.toJson(shared);
         for (OutboundMessage message : messages) {
             Assert.notNull(message, "messages must not contain null");
             payloads.add(message.json() ? (String) message.payload() : this.payloadConverter.toJson(message.payload()));
-            Map<String, Object> merged = shared;
             if (!message.headers().isEmpty()) {
                 // Shared headers are defaults; the message's own value wins on a name clash.
-                merged = new LinkedHashMap<>(shared);
+                Map<String, Object> merged = new LinkedHashMap<>(shared);
                 merged.putAll(message.headers());
-            }
-            if (merged.isEmpty()) {
-                headers.add("null");
-            }
-            else {
                 headers.add(this.payloadConverter.toJson(merged));
                 anyHeaders = true;
+            }
+            else if (sharedJson != null) {
+                headers.add(sharedJson);
+                anyHeaders = true;
+            }
+            else {
+                headers.add("null");
             }
         }
         return sendBatchStatements(queue, payloads, anyHeaders ? headers : null, options);
@@ -638,6 +681,81 @@ public class PgmqTemplate implements PgmqOperations {
     }
 
     // ---------------------------------------------------------------------
+    // Topic routing
+    // ---------------------------------------------------------------------
+
+    @Override
+    public int sendTopic(String routingKey, Object payload) {
+        return sendTopic(routingKey, payload, SendOptions.none());
+    }
+
+    @Override
+    public int sendTopic(String routingKey, Object payload, SendOptions options) {
+        Assert.notNull(payload, "payload must not be null");
+        return sendTopicRaw(routingKey, this.payloadConverter.toJson(payload), options);
+    }
+
+    @Override
+    public int sendTopicRaw(String routingKey, String json, SendOptions options) {
+        Assert.hasText(routingKey, "routingKey must not be empty");
+        Assert.hasText(json, "json must not be empty");
+        requireTopicRouting();
+        String headers = headersJson(options);
+        Integer matched = withoutQueue("send_topic", () -> options.getDeliverAt() != null
+                ? this.jdbcTemplate.queryForObject(SQL_SEND_TOPIC_DELIVER_AT, Integer.class,
+                        routingKey, json, headers, timestamptz(options.getDeliverAt()))
+                : this.jdbcTemplate.queryForObject(SQL_SEND_TOPIC, Integer.class,
+                        routingKey, json, headers, delaySeconds(options)));
+        return matched != null ? matched : 0;
+    }
+
+    @Override
+    public void bindTopic(String pattern, String queue) {
+        Assert.hasText(pattern, "pattern must not be empty");
+        QueueNames.validate(queue);
+        requireTopicRouting();
+        String normalized = QueueNames.normalize(queue);
+        withoutQueue("bind_topic", () -> this.jdbcTemplate.query(SQL_BIND_TOPIC, (rs) -> null, pattern, normalized));
+    }
+
+    @Override
+    public boolean unbindTopic(String pattern, String queue) {
+        Assert.hasText(pattern, "pattern must not be empty");
+        QueueNames.validate(queue);
+        requireTopicRouting();
+        return Boolean.TRUE.equals(withoutQueue("unbind_topic", () -> this.jdbcTemplate.queryForObject(
+                SQL_UNBIND_TOPIC, Boolean.class, pattern, QueueNames.normalize(queue))));
+    }
+
+    @Override
+    public List<TopicBinding> listTopicBindings() {
+        requireTopicRouting();
+        return withoutQueue("list_topic_bindings",
+                () -> this.jdbcTemplate.query(SQL_LIST_TOPIC_BINDINGS, TOPIC_BINDING));
+    }
+
+    @Override
+    public List<TopicBinding> listTopicBindings(String queue) {
+        QueueNames.validate(queue);
+        requireTopicRouting();
+        return withoutQueue("list_topic_bindings", () -> this.jdbcTemplate.query(SQL_LIST_TOPIC_BINDINGS_OF_QUEUE,
+                TOPIC_BINDING, QueueNames.normalize(queue)));
+    }
+
+    @Override
+    public List<String> queuesRoutedBy(String routingKey) {
+        Assert.hasText(routingKey, "routingKey must not be empty");
+        requireTopicRouting();
+        return withoutQueue("test_routing",
+                () -> this.jdbcTemplate.queryForList(SQL_TEST_ROUTING, String.class, routingKey));
+    }
+
+    private void requireTopicRouting() {
+        PgmqCapabilities detected = capabilities();
+        detected.require(detected.topicRouting(), "topic routing (pgmq.send_topic)", new PgmqVersion(1, 11, 0));
+    }
+
+    // ---------------------------------------------------------------------
     // Reading
     // ---------------------------------------------------------------------
 
@@ -677,6 +795,11 @@ public class PgmqTemplate implements PgmqOperations {
                             + "take no conditional argument. Filter after reading, or use read() instead.");
         }
         requireGroupedReads();
+        if (options.getGroupStrategy() == GroupReadStrategy.HEAD) {
+            PgmqCapabilities detected = capabilities();
+            detected.require(detected.groupedReadHead(), "GroupReadStrategy.HEAD (pgmq.read_grouped_head)",
+                    new PgmqVersion(1, 11, 1));
+        }
         int visibilitySeconds = seconds(options.getVisibilityTimeout());
         Duration longPoll = options.getLongPoll();
         List<PgmqMessage<String>> raw = onQueue(queue, () -> longPoll != null
@@ -905,7 +1028,8 @@ public class PgmqTemplate implements PgmqOperations {
                 signatures.stream().anyMatch((s) -> s.startsWith("set_vt(") && s.contains("timestamp with time zone")),
                 names.contains("send_topic"),
                 names.contains("read_grouped"),
-                names.contains("enable_notify_insert"));
+                names.contains("read_grouped_head"),
+                signatures.stream().anyMatch((s) -> s.startsWith("enable_notify_insert(") && s.contains("throttle")));
     }
 
     /**
@@ -1056,8 +1180,27 @@ public class PgmqTemplate implements PgmqOperations {
     }
 
     private @Nullable String headersJson(SendOptions options) {
-        Map<String, Object> headers = withDefaultHeaders(options.getHeaders());
-        return !headers.isEmpty() ? this.payloadConverter.toJson(headers) : null;
+        if (options.getHeaders().isEmpty()) {
+            return defaultHeadersJson();
+        }
+        return this.payloadConverter.toJson(withDefaultHeaders(options.getHeaders()));
+    }
+
+    /** The default headers serialized once per {@link #setDefaultHeaders} rather than once per send. */
+    private @Nullable String defaultHeadersJson() {
+        Map<String, Object> defaults = this.defaultHeaders;
+        if (defaults.isEmpty()) {
+            return null;
+        }
+        SerializedHeaders cached = this.serializedDefaultHeaders;
+        if (cached == null || cached.headers() != defaults) {
+            cached = new SerializedHeaders(defaults, this.payloadConverter.toJson(defaults));
+            this.serializedDefaultHeaders = cached;
+        }
+        return cached.json();
+    }
+
+    private record SerializedHeaders(Map<String, Object> headers, String json) {
     }
 
     private Map<String, Object> withDefaultHeaders(Map<String, Object> headers) {

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 pgmq-spring: a Spring Boot 4 starter for [PGMQ](https://github.com/pgmq/pgmq), the Postgres-native
 message queue. Java 17 baseline, Spring Boot 4.0.x (compile baseline) and 4.1.x, Spring Framework 7,
-Jackson 3 (Jackson 2 supported as a fallback), PGMQ 1.5.0–1.13.0. Gradle with the **Groovy** DSL.
+Jackson 3 (Jackson 2 supported as a fallback), PGMQ 1.5.0–1.13.1. Gradle with the **Groovy** DSL.
 Releases are built by JitPack from a git tag; there is no hosted CI.
 
 ## Commands
@@ -20,14 +20,14 @@ Docker must be running: integration tests start a real PGMQ container through Te
 ./gradlew :pgmq-core:test                                    # one module
 ./gradlew :pgmq-core:test --tests '*ContainerHardening*'     # one class
 ./gradlew :pgmq-core:test --tests '*PgmqTemplateHardening*aSubSecond*'   # one method
-./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg17-pgmq:v1.5.1    # oldest supported PGMQ (default image is v1.13.0)
-./gradlew build -PspringBootVersion=4.1.1                    # another Boot minor
+./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg17-pgmq:v1.5.1    # oldest supported PGMQ (default image is v1.13.1)
+./gradlew build -PspringBootVersion=4.1.2                    # another Boot minor
 ./gradlew test -PtestJavaVersion=21                          # run tests on a newer JDK
 ./gradlew :samples:sample-quickstart:run                     # needs Postgres+PGMQ on localhost:5432
 ./gradlew publishToMavenLocal -Pgroup=com.github.igorsyrbu -Pversion=0.2.0 -Dmaven.repo.local=/tmp/preview  # preview a JitPack release
 ```
 
-Run anything that touches SQL or PGMQ's catalog on **both** v1.5.1 and v1.13.0: the SQL surface
+Run anything that touches SQL or PGMQ's catalog on **both** v1.5.1 and v1.13.1: the SQL surface
 differs between them, and features above a version are skipped (JUnit `Assumptions`) on older images.
 
 After changing test sources, trust fresh results only: a test class that fails to compile leaves the

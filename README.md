@@ -34,7 +34,7 @@ processing, metrics, health and graceful shutdown.
 **1. Start a Postgres with PGMQ.**
 
 ```bash
-docker run -d --name pgmq -e POSTGRES_PASSWORD=postgres -p 5432:5432 ghcr.io/pgmq/pg17-pgmq:v1.13.0
+docker run -d --name pgmq -e POSTGRES_PASSWORD=postgres -p 5432:5432 ghcr.io/pgmq/pg17-pgmq:v1.13.1
 ```
 
 The image includes PGMQ but doesn't enable it in any database. You don't have to enable it
@@ -295,6 +295,22 @@ conditional argument.
 
 A handler that calls nothing leaves the message in place, so it is redelivered — the safe default.
 
+## Fan-out with topic routing
+
+With PGMQ 1.11+ a message can be sent to a *routing key* instead of a queue, and PGMQ copies it to
+every queue bound to a matching pattern, in one statement and inside your transaction:
+
+```java
+pgmq.bindTopic("orders.*.created", "billing");   // * matches exactly one segment
+pgmq.bindTopic("orders.#", "audit");             // # matches zero or more
+
+int queues = pgmq.sendTopic("orders.eu.created", new OrderPlaced(id));   // 2: billing and audit
+```
+
+Each bound queue is consumed like any other. A routing key that matches no binding sends nothing
+and returns `0`. `listTopicBindings()`, `unbindTopic(...)` and `queuesRoutedBy(routingKey)` manage
+and inspect the bindings.
+
 ## Configuration reference
 
 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** documents every property, builder option, header,
@@ -361,7 +377,7 @@ oldest supported minor, and is tested against all of them.
 | Java | 17 baseline; tested on 17, 21 and 25 |
 | Jakarta EE | 11 |
 | Gradle | 9.6 wrapper, Groovy DSL (Boot's plugin floor is 8.14) |
-| PGMQ | **1.5.0** minimum; tested against 1.5.1 and 1.13.0 |
+| PGMQ | **1.5.0** minimum; tested against 1.5.1 and 1.13.1 |
 | Postgres | 14–18 (PGMQ publishes images for each) |
 
 Spring Boot 3.x is **out of scope**: it is out of open-source support and on a different Spring
@@ -376,9 +392,9 @@ PGMQ's SQL surface differs across the supported range:
   column name rather than using a fixed column list.
 - `pop()` gained a quantity argument; older versions pop one message per call.
 - `set_vt()` gained array and `timestamptz` overloads.
-- Topic routing and grouped (FIFO) reads exist only from 1.10+. Grouped reads are exposed and
-  capability-gated: against an older PGMQ they raise a clear error naming the required version
-  rather than failing obscurely.
+- Grouped (FIFO) reads exist only from 1.10+ (`GroupReadStrategy.HEAD` from 1.11.1) and topic
+  routing from 1.11.0. Both are capability-gated: against an older PGMQ they raise a clear error
+  naming the required version rather than failing obscurely.
 
 Capabilities are probed from the catalog on first use (and at startup when `verify-on-startup` is
 on) rather than parsed from a version string,
@@ -419,7 +435,7 @@ version catalog and convention plugins in `build-logic`.
 
 ```bash
 ./gradlew build                                             # everything
-./gradlew build -PspringBootVersion=4.1.1                   # another supported Boot minor
+./gradlew build -PspringBootVersion=4.1.2                   # another supported Boot minor
 ./gradlew test -Dpgmq.image=ghcr.io/pgmq/pg17-pgmq:v1.5.1   # the minimum supported PGMQ
 ```
 

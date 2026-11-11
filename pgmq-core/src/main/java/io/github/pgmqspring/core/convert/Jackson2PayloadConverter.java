@@ -19,6 +19,7 @@
 package io.github.pgmqspring.core.convert;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -37,13 +38,15 @@ public class Jackson2PayloadConverter implements PayloadConverter {
     /**
      * Creates a converter with a default mapper that registers every Jackson module on the
      * classpath - notably {@code jackson-datatype-jsr310}, without which Jackson 2 cannot serialize
-     * {@code java.time} types at all - and writes dates as ISO-8601 text, matching what Jackson 3
-     * does by default.
+     * {@code java.time} types at all - writes dates as ISO-8601 text and ignores unknown
+     * properties, matching what Jackson 3 does by default: a producer adding a field must not turn
+     * every message into a conversion failure for consumers on Jackson 2.
      */
     public Jackson2PayloadConverter() {
         this(JsonMapper.builder()
                 .findAndAddModules()
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .build());
     }
 

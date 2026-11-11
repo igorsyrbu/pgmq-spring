@@ -180,7 +180,7 @@ class PgmqTemplateHardeningTests {
                 PgmqCapabilities c = super.capabilities();
                 return new PgmqCapabilities(c.version(), c.installedAsExtension(), c.messageHeaders(),
                         c.lastReadAt(), c.popWithQuantity(), c.setVisibilityTimeoutBatch(), false,
-                        c.topicRouting(), c.groupedReads(), c.insertNotify());
+                        c.topicRouting(), c.groupedReads(), c.groupedReadHead(), c.insertNotify());
             }
         };
     }

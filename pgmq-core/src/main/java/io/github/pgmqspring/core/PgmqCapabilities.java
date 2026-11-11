@@ -39,8 +39,12 @@ import org.jspecify.annotations.Nullable;
  * @param setVisibleAt whether {@code pgmq.set_vt()} has a {@code timestamptz} overload. Without it
  *     the client derives the delay from the target instant inside the database, to whole seconds
  * @param topicRouting whether {@code pgmq.send_topic()} and the topic binding functions exist
+ *     (1.11.0+)
  * @param groupedReads whether the {@code pgmq.read_grouped*} FIFO family exists
- * @param insertNotify whether {@code pgmq.enable_notify_insert()} exists
+ * @param groupedReadHead whether {@code pgmq.read_grouped_head()} exists; it arrived in 1.11.1,
+ *     after the rest of the grouped-read family
+ * @param insertNotify whether {@code pgmq.enable_notify_insert()} exists with its throttle
+ *     argument; the unthrottled function of PGMQ 1.7 has no throttle table to inspect
  */
 public record PgmqCapabilities(
         @Nullable PgmqVersion version,
@@ -52,6 +56,7 @@ public record PgmqCapabilities(
         boolean setVisibleAt,
         boolean topicRouting,
         boolean groupedReads,
+        boolean groupedReadHead,
         boolean insertNotify) {
 
     /** Throws if the named feature is unavailable. */

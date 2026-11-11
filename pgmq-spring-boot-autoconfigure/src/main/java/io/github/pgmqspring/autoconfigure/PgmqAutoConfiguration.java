@@ -122,7 +122,7 @@ public class PgmqAutoConfiguration {
     @ConditionalOnMissingBean
     public PgmqInitializer pgmqInitializer(PgmqProperties properties, ObjectProvider<PgmqOperations> pgmq,
             BeanFactory beanFactory) {
-        return new PgmqInitializer(properties, pgmq, resolveDataSource(properties, beanFactory));
+        return new PgmqInitializer(properties, pgmq, () -> resolveDataSource(properties, beanFactory));
     }
 
     static DataSource resolveDataSource(PgmqProperties properties, BeanFactory beanFactory) {

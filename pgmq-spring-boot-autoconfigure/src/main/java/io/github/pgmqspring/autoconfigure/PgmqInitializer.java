@@ -21,6 +21,7 @@ package io.github.pgmqspring.autoconfigure;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import javax.sql.DataSource;
 
@@ -28,6 +29,7 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import io.github.pgmqspring.core.PgmqCapabilities;
@@ -43,7 +45,10 @@ import io.github.pgmqspring.core.client.PgmqOperations;
  *
  * <p>This runs as an {@link InitializingBean} rather than an {@code ApplicationRunner} so that a
  * missing or too-old PGMQ fails context startup, before the application begins serving traffic.
+ * It runs after Flyway, Liquibase and SQL init scripts, so a migration that installs PGMQ has run
+ * by the time the installation is verified.
  */
+@DependsOnDatabaseInitialization
 public class PgmqInitializer implements InitializingBean {
 
     private static final Log logger = LogFactory.getLog(PgmqInitializer.class);
@@ -52,9 +57,19 @@ public class PgmqInitializer implements InitializingBean {
 
     private final ObjectProvider<PgmqOperations> pgmq;
 
-    private final DataSource dataSource;
+    private final Supplier<DataSource> dataSource;
 
     public PgmqInitializer(PgmqProperties properties, ObjectProvider<PgmqOperations> pgmq, DataSource dataSource) {
+        this(properties, pgmq, () -> dataSource);
+    }
+
+    /**
+     * Creates an initializer that resolves its {@code DataSource} only when it has to create the
+     * extension, so an application with its own {@link PgmqOperations} and several data sources
+     * need not name one.
+     */
+    public PgmqInitializer(PgmqProperties properties, ObjectProvider<PgmqOperations> pgmq,
+            Supplier<DataSource> dataSource) {
         this.properties = properties;
         this.pgmq = pgmq;
         this.dataSource = dataSource;
@@ -68,7 +83,7 @@ public class PgmqInitializer implements InitializingBean {
             return;
         }
         if (this.properties.isCreateExtension()) {
-            PgmqExtension.createIfMissing(new JdbcTemplate(this.dataSource));
+            PgmqExtension.createIfMissing(new JdbcTemplate(this.dataSource.get()));
         }
         if (this.properties.isVerifyOnStartup()) {
             PgmqVersion minimum = PgmqVersion.parse(this.properties.getMinimumVersion());

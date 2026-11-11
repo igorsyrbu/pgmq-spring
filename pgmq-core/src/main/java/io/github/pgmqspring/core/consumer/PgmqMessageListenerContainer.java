@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -134,6 +135,8 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
     private volatile @Nullable ScheduledExecutorService leaseExtender;
 
     private final WakeUpSignal wakeUp = new WakeUpSignal();
+
+    private final Set<Thread> pollThreads = ConcurrentHashMap.newKeySet();
 
     private final @Nullable DataSource notificationDataSource;
 
@@ -327,8 +330,12 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
         if (this.options.isExtendLease()) {
             // One refresh thread per polling loop: each loop holds at most one lease at a time, so a
             // refresh delayed by a slow database never makes another batch's refresh late.
-            this.leaseExtender = Executors.newScheduledThreadPool(
+            ScheduledThreadPoolExecutor extender = new ScheduledThreadPoolExecutor(
                     concurrency, VirtualThreads.factory(this.beanName + "-lease-"));
+            // Most leases are closed before their first refresh; without this each cancelled task
+            // stays queued, pinning its batch, until the refresh would have fired.
+            extender.setRemoveOnCancelPolicy(true);
+            this.leaseExtender = extender;
         }
         CountDownLatch latch = new CountDownLatch(concurrency);
         ExecutorService pool = Executors.newFixedThreadPool(
@@ -339,10 +346,13 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
         try {
             for (; submitted < concurrency; submitted++) {
                 pool.execute(() -> {
+                    Thread thread = Thread.currentThread();
+                    this.pollThreads.add(thread);
                     try {
-                        pollLoop();
+                        pollLoop(latch);
                     }
                     finally {
+                        this.pollThreads.remove(thread);
                         latch.countDown();
                     }
                 });
@@ -444,6 +454,12 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
 
     @Override
     public void stop() {
+        if (this.pollThreads.contains(Thread.currentThread())) {
+            // Called by a handler: waiting for the drain here would wait for this very thread.
+            stop(() -> {
+            });
+            return;
+        }
         Resources resources = beginStop();
         if (resources != null) {
             finishStop(resources);
@@ -631,16 +647,18 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
     // Poll loop
     // ---------------------------------------------------------------------
 
-    private void pollLoop() {
+    private void pollLoop(CountDownLatch run) {
         Duration backoff = this.options.getPollDelay();
         int consecutiveFailures = 0;
         while (true) {
             // Taken before the running check and the poll, so neither a stop nor a wake-up that
             // arrives meanwhile is missed by the wait that follows.
             long seen = this.wakeUp.generation();
-            if (!this.running.get() || Thread.currentThread().isInterrupted()) {
+            // A loop that outlived its stop must not be revived by the start that followed it.
+            if (!this.running.get() || this.stopped != run) {
                 return;
             }
+            clearStrayInterrupt();
             try {
                 if (this.paused.get()) {
                     this.wakeUp.await(this.options.getPollDelay(), seen);
@@ -694,10 +712,30 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
         while (true) {
             long seen = this.wakeUp.generation();
             long remaining = deadline - System.nanoTime();
-            if (remaining <= 0 || !this.running.get() || Thread.currentThread().isInterrupted()) {
+            if (remaining <= 0 || !this.running.get()) {
                 return;
             }
+            clearStrayInterrupt();
             this.wakeUp.await(Duration.ofNanos(remaining), seen);
+        }
+    }
+
+    /**
+     * Only a stop ends a poll loop. An interrupt flag found while running was left behind by a
+     * handler - restoring it after catching {@code InterruptedException} is the usual idiom - and
+     * would otherwise end the loop silently, with the container still reporting that it runs, and
+     * fail the acknowledgement whenever the connection pool has to wait.
+     */
+    private void clearStrayInterrupt() {
+        if (!Thread.interrupted()) {
+            return;
+        }
+        if (!this.running.get()) {
+            Thread.currentThread().interrupt();
+        }
+        else {
+            logger.warn("A handler on queue '" + this.queue + "' left its thread interrupted while the listener "
+                    + "is running; the interrupt was cleared and polling continues");
         }
     }
 
@@ -1176,6 +1214,9 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
         catch (Exception ex) {
             throw new HandlerFailedException(ex);
         }
+        finally {
+            clearStrayInterrupt();
+        }
     }
 
     private void invokeBatchHandler(PgmqBatchMessageHandler<T> handler, List<PgmqMessage<T>> batch) {
@@ -1187,6 +1228,9 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
         }
         catch (Exception ex) {
             throw new HandlerFailedException(ex);
+        }
+        finally {
+            clearStrayInterrupt();
         }
     }
 
@@ -1649,8 +1693,14 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
 
         private final List<Long> ids = new ArrayList<>();
 
+        /** Without a refreshed lease, held acknowledgements are sent before the read's lease can lapse. */
+        private final long flushByNanos;
+
         private PendingAcknowledgements(Lease lease) {
             this.lease = lease;
+            this.flushByNanos = lease == Lease.NONE
+                    ? System.nanoTime() + PgmqMessageListenerContainer.this.options.getVisibilityTimeout().toNanos() / 2
+                    : Long.MAX_VALUE;
             Integer ackBatchSize = PgmqMessageListenerContainer.this.options.getAckBatchSize();
             this.flushThreshold = ackBatchSize != null
                     ? ackBatchSize
@@ -1659,7 +1709,8 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
 
         void add(long id) {
             this.ids.add(id);
-            if (this.ids.size() >= this.flushThreshold) {
+            if (this.ids.size() >= this.flushThreshold
+                    || (this.flushByNanos != Long.MAX_VALUE && System.nanoTime() - this.flushByNanos >= 0)) {
                 flush();
             }
         }
