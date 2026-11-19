@@ -31,6 +31,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
+import io.github.pgmqspring.core.archive.ArchiveCleaner;
 import io.github.pgmqspring.core.client.PgmqOperations;
 import io.github.pgmqspring.core.client.PgmqTemplate;
 import io.github.pgmqspring.core.micrometer.PgmqMetrics;
@@ -49,7 +50,7 @@ import io.github.pgmqspring.core.micrometer.PgmqQueueGauges;
 // The ordering matters: @ConditionalOnBean(MeterRegistry.class) must be evaluated after Micrometer's
 // own auto-configuration has registered the registry, or the instrumentation never activates.
 @AutoConfiguration(
-        after = PgmqAutoConfiguration.class,
+        after = {PgmqAutoConfiguration.class, PgmqArchiveCleanupAutoConfiguration.class},
         afterName = {
             "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
             "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration",
@@ -83,16 +84,21 @@ public class PgmqMetricsAutoConfiguration {
     }
 
     /**
-     * Registers the unique {@link PgmqMetrics} bean as the {@link PgmqTemplate}'s send listener once
-     * all singletons exist, so that it applies to an application-defined {@code PgmqMetrics} too.
+     * Registers the unique {@link PgmqMetrics} bean as the {@link PgmqTemplate}'s send listener, and
+     * as the archive cleaner's listener, once all singletons exist, so that it applies to an
+     * application-defined {@code PgmqMetrics} too.
      */
     @Bean
     public SmartInitializingSingleton pgmqSendMetricsWiring(ObjectProvider<PgmqMetrics> metrics,
-            ObjectProvider<PgmqOperations> operations) {
+            ObjectProvider<PgmqOperations> operations, ObjectProvider<ArchiveCleaner> archiveCleaner) {
         return () -> {
             PgmqMetrics listener = metrics.getIfUnique();
+            if (listener == null) {
+                return;
+            }
+            archiveCleaner.ifUnique((cleaner) -> cleaner.setListener(listener));
             PgmqOperations pgmq = operations.getIfUnique();
-            if (listener == null || pgmq == null) {
+            if (pgmq == null) {
                 return;
             }
             if (pgmq instanceof PgmqTemplate template) {

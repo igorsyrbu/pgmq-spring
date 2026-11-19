@@ -408,6 +408,35 @@ public class PgmqTemplate implements PgmqOperations {
     }
 
     @Override
+    public int purgeArchive(String queue, Duration retention, int limit) {
+        QueueNames.validate(queue);
+        if (retention.isNegative()) {
+            throw new IllegalArgumentException("retention must not be negative");
+        }
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        String archive = table("a_", queue);
+        String sql = "delete from " + archive + " where msg_id in (select msg_id from " + archive
+                + " where archived_at < clock_timestamp() - ?::bigint * interval '1 millisecond'"
+                + " order by archived_at limit ?::integer)";
+        try {
+            return onQueue(queue, () -> this.jdbcTemplate.update(sql, retention.toMillis(), limit));
+        }
+        catch (QueueNotFoundException ex) {
+            throw ex;
+        }
+        catch (PgmqException ex) {
+            // The missing table named in the error is the archive, which translate() cannot tell
+            // from a queue whose archive alone was dropped.
+            if (!queueExists(queue)) {
+                throw new QueueNotFoundException(queue, ex);
+            }
+            throw ex;
+        }
+    }
+
+    @Override
     public boolean queueExists(String queue) {
         QueueNames.validate(queue);
         String normalized = QueueNames.normalize(queue);
@@ -938,14 +967,17 @@ public class PgmqTemplate implements PgmqOperations {
     @Override
     public void retryAfterRollback(String queue, long messageId, Duration delay) {
         QueueNames.validate(queue);
-        String sql = "update " + queueTable(queue) + " set read_ct = read_ct + 1, "
+        String sql = "update " + table("q_", queue) + " set read_ct = read_ct + 1, "
                 + "vt = clock_timestamp() + ?::integer * interval '1 second' where msg_id = ?::bigint";
         onQueue(queue, () -> this.jdbcTemplate.update(sql, seconds(delay), messageId));
     }
 
-    /** The queue's own table as a quoted identifier, named the way {@code pgmq.format_table_name} does. */
-    private static String queueTable(String queue) {
-        return "pgmq.\"q_" + QueueNames.normalize(queue).replace("\"", "\"\"") + "\"";
+    /**
+     * One of the queue's tables ({@code q_} or {@code a_}) as a quoted identifier, named the way
+     * {@code pgmq.format_table_name} does.
+     */
+    private static String table(String prefix, String queue) {
+        return "pgmq.\"" + prefix + QueueNames.normalize(queue).replace("\"", "\"\"") + "\"";
     }
 
     // ---------------------------------------------------------------------

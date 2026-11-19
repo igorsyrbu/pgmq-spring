@@ -20,6 +20,7 @@ package io.github.pgmqspring.core.micrometer;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -31,12 +32,14 @@ import io.micrometer.core.instrument.Timer;
 import org.jspecify.annotations.Nullable;
 
 import io.github.pgmqspring.core.PgmqMessage;
+import io.github.pgmqspring.core.archive.ArchiveCleanupListener;
+import io.github.pgmqspring.core.archive.ArchiveCleanupResult;
 import io.github.pgmqspring.core.client.PgmqClientListener;
 import io.github.pgmqspring.core.consumer.ConsumerListener;
 
 /**
- * Micrometer instrumentation for PGMQ, implementing both the producer-side
- * {@link PgmqClientListener} and the consumer-side {@link ConsumerListener}.
+ * Micrometer instrumentation for PGMQ, implementing the producer-side {@link PgmqClientListener},
+ * the consumer-side {@link ConsumerListener} and the {@link ArchiveCleanupListener}.
  *
  * <p>Meter names follow Micrometer's convention: dot-separated, lower case, with the queue as a
  * tag rather than baked into the name so that queues can be aggregated.
@@ -54,12 +57,18 @@ import io.github.pgmqspring.core.consumer.ConsumerListener;
  *     <td>polls that failed, for example while the database is unreachable</td></tr>
  * <tr><td>{@code pgmq.send.duration}</td><td>timer</td><td>time spent in one send call</td></tr>
  * <tr><td>{@code pgmq.processing.duration}</td><td>timer</td><td>time spent in a handler</td></tr>
+ * <tr><td>{@code pgmq.archive.cleanup.deleted}</td><td>counter</td>
+ *     <td>archived messages removed by the archive cleanup</td></tr>
+ * <tr><td>{@code pgmq.archive.cleanup.errors}</td><td>counter</td>
+ *     <td>queues whose archive cleanup failed</td></tr>
+ * <tr><td>{@code pgmq.archive.cleanup.runs}</td><td>counter</td>
+ *     <td>archive cleanup runs, tagged with their outcome</td></tr>
  * </table>
  *
  * <p>Queue depth and oldest-message age are published separately by {@link PgmqQueueGauges},
  * because they are polled from {@code pgmq.metrics()} rather than observed inline.
  */
-public class PgmqMetrics implements ConsumerListener, PgmqClientListener {
+public class PgmqMetrics implements ConsumerListener, PgmqClientListener, ArchiveCleanupListener {
 
     /** Tag key carrying the queue name. */
     public static final String TAG_QUEUE = "queue";
@@ -81,6 +90,12 @@ public class PgmqMetrics implements ConsumerListener, PgmqClientListener {
     private static final String SEND_DURATION = "pgmq.send.duration";
 
     private static final String PROCESSING_DURATION = "pgmq.processing.duration";
+
+    private static final String ARCHIVE_CLEANUP_DELETED = "pgmq.archive.cleanup.deleted";
+
+    private static final String ARCHIVE_CLEANUP_ERRORS = "pgmq.archive.cleanup.errors";
+
+    private static final String ARCHIVE_CLEANUP_RUNS = "pgmq.archive.cleanup.runs";
 
     private final MeterRegistry registry;
 
@@ -136,6 +151,27 @@ public class PgmqMetrics implements ConsumerListener, PgmqClientListener {
     public void onPollError(String queue, Throwable error) {
         counter(POLL_ERRORS, "Polls that failed, for example while the database is unreachable", queue,
                 "exception", exceptionTag(error)).increment();
+    }
+
+    @Override
+    public void onDeleted(String queue, int deleted) {
+        counter(ARCHIVE_CLEANUP_DELETED, "Archived messages removed by the archive cleanup", queue, null, null)
+                .increment(deleted);
+    }
+
+    @Override
+    public void onQueueFailure(String queue, Throwable error) {
+        counter(ARCHIVE_CLEANUP_ERRORS, "Queues whose archive cleanup failed", queue, "exception",
+                exceptionTag(error)).increment();
+    }
+
+    @Override
+    public void onRun(ArchiveCleanupResult result) {
+        Counter.builder(ARCHIVE_CLEANUP_RUNS)
+                .description("Archive cleanup runs")
+                .tag("outcome", result.outcome().name().toLowerCase(Locale.ROOT))
+                .register(this.registry)
+                .increment();
     }
 
     /** The exception's simple name; anonymous and lambda classes have none, so they get their full name. */

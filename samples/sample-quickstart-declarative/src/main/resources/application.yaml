@@ -14,6 +14,15 @@ pgmq:
     - name: invoices
     - name: invoices_dlq
     - name: audit
+      # Audit entries are archived once consumed (see the audit consumer) and kept for 30 days.
+      archive-cleanup: true
+      archive-retention: 30d
+
+  # PGMQ never prunes archives. Every instance schedules this cleanup; an advisory lock lets one of
+  # them run it at a time. Only queues with archive-cleanup: true are cleaned.
+  archive-cleanup:
+    enabled: true
+    interval: 1h
 
   # Defaults every declared consumer inherits.
   consumer:
@@ -38,6 +47,7 @@ pgmq:
       handler: auditBatchHandler         # a PgmqBatchMessageHandler<AuditEntry> bean
       batch-size: 20
       max-attempts: 5                    # overrides the default of 3
+      acknowledge-mode: archive          # keep handled entries in pgmq.a_audit instead of deleting them
 
   health:
     queues:

@@ -51,7 +51,8 @@ import static org.awaitility.Awaitility.await;
  * consume, inherit the defaults, and are instrumented.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@TestPropertySource(properties = {"spring.sql.init.mode=always", "sample.demo.enabled=false"})
+@TestPropertySource(properties = {"spring.sql.init.mode=always", "sample.demo.enabled=false",
+        "pgmq.archive-cleanup.interval=500ms"})
 class DeclarativeQuickstartIntegrationTests {
 
     @Autowired
@@ -147,6 +148,21 @@ class DeclarativeQuickstartIntegrationTests {
         this.invoiceService.issue("inv-metered", "alice", 1);
 
         await().atMost(Duration.ofSeconds(30)).until(() -> acknowledged(registry) > acknowledgedBefore);
+    }
+
+    @Test
+    void archivedAuditEntriesAreRemovedOnceOlderThanTheirRetention() {
+        this.invoiceService.issue("inv-expired", "alice", 1);
+        this.invoiceService.issue("inv-retained", "alice", 1);
+        String archived = "select count(*) from pgmq.a_audit where message->>'subject' = ?";
+        await().atMost(Duration.ofSeconds(30)).until(() ->
+                count(archived, "inv-expired") == 1 && count(archived, "inv-retained") == 1);
+
+        this.jdbc.sql("update pgmq.a_audit set archived_at = archived_at - interval '31 days' "
+                + "where message->>'subject' = ?").param("inv-expired").update();
+
+        await().atMost(Duration.ofSeconds(30)).until(() -> count(archived, "inv-expired") == 0);
+        assertThat(count(archived, "inv-retained")).isEqualTo(1);
     }
 
     @TestConfiguration(proxyBeanMethods = false)

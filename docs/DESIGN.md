@@ -137,6 +137,14 @@ reference and the result is exact to the second.
 PGMQ, and in older releases it makes the following `drop_queue()` fail. The client therefore does
 not offer it; `dropQueue` documents that archived messages go with the queue.
 
+### Archives are never pruned by PGMQ
+
+No PGMQ function deletes from `pgmq.a_<queue>`: `purge_queue` empties only the queue table, and only
+a partitioned queue gets retention, through `pg_partman`. `archived_at` is indexed on every archive
+table on every supported version, so `purgeArchive` deletes with the library's own SQL - the oldest
+`limit` rows past the retention, by `archived_at`, from the table name derived the way
+`pgmq.format_table_name` derives it and quoted as an identifier.
+
 ### Installing the extension
 
 PGMQ's control file sets `superuser = false`, so any role with `CREATE` on the database - normally
@@ -315,6 +323,21 @@ SQL. `read_grouped_head` returns at most one message per group, so ordering hold
 handler processes its contents. Every grouped variant has a `_with_poll` overload, so grouped
 reads support long polling.
 
+### Archive cleanup is configuration-driven and lock-guarded
+
+The scheduled cleanup cleans the queues configuration names (`pgmq.queues[].archive-cleanup`),
+rather than every queue or a registry table: the application that archives is the one that knows
+the retention, it needs no new database objects, and it needs no privilege beyond `DELETE` on the
+archive tables. Every instance schedules it, and `pg_try_advisory_lock` decides which one runs. The
+lock is never waited for, a dead runner releases it with its session, and its key lies outside the
+32-bit range that PGMQ's own `hashtext(...)`-keyed advisory locks occupy. Each batch is its own
+transaction, so a run never holds a long transaction, and stops cleanly between two batches.
+
+A session lock is held on a connection of its own for the whole run, which a transaction-mode
+pooler cannot honour, so `lock-scope=transaction` takes `pg_try_advisory_xact_lock` in every batch
+instead. Partitioned queues are rejected at startup: `pg_partman` already drops their old
+partitions, and a time-partitioned archive has no primary key to delete by.
+
 ### Lifecycle
 
 - A container is a `SmartLifecycle` with a phase just below the default, so it stops before most
@@ -416,8 +439,9 @@ Multi-module Gradle, Groovy DSL, a version catalog and precompiled convention pl
 - **Dead-lettering without a transaction manager is not atomic**: a crash between the send to the
   dead-letter queue and the delete can duplicate or strand a message. The container warns at
   startup.
-- **Archive tables grow without bound** under `ARCHIVE`. Prune them, or use a partitioned queue
-  with a retention interval.
+- **Archive tables grow without bound** under `ARCHIVE` unless the archive cleanup is enabled for
+  the queue (or the queue is partitioned with a retention interval). Deleted archive rows leave dead
+  tuples for autovacuum, unlike `pg_partman` dropping a partition.
 - **Queue gauges poll `pgmq.metrics()`**, which scans the queue table; the result is cached per
   queue for `pgmq.metrics.refresh-interval` (10 seconds by default), so a gauge can be that old. They keep their last value while the database is unreachable - alert on
   `pgmq.poll.errors` or the health indicator for outages.

@@ -28,6 +28,8 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import io.github.pgmqspring.core.QueueKind;
+import io.github.pgmqspring.core.archive.ArchiveCleanupOptions;
+import io.github.pgmqspring.core.archive.ArchiveLockScope;
 import io.github.pgmqspring.core.client.GroupReadStrategy;
 import io.github.pgmqspring.core.consumer.AcknowledgeMode;
 import io.github.pgmqspring.core.consumer.ConsumeMode;
@@ -86,6 +88,9 @@ public class PgmqProperties {
 
     /** Metrics settings. */
     private final Metrics metrics = new Metrics();
+
+    /** Scheduled removal of old archived messages, which PGMQ never deletes on its own. */
+    private final ArchiveCleanup archiveCleanup = new ArchiveCleanup();
 
     public boolean isEnabled() {
         return this.enabled;
@@ -159,6 +164,10 @@ public class PgmqProperties {
         return this.metrics;
     }
 
+    public ArchiveCleanup getArchiveCleanup() {
+        return this.archiveCleanup;
+    }
+
     /** A queue to create on startup. */
     public static class Queue {
 
@@ -195,6 +204,19 @@ public class PgmqProperties {
          * disables throttling.
          */
         private @Nullable Duration notifyThrottle;
+
+        /**
+         * Whether the archive cleanup removes this queue's old archived messages. Takes effect only
+         * with pgmq.archive-cleanup.enabled=true. Not allowed for partitioned queues, whose
+         * retention-interval already applies to their archive.
+         */
+        private boolean archiveCleanup;
+
+        /**
+         * How long this queue's archived messages are kept, overriding
+         * pgmq.archive-cleanup.retention. Requires archive-cleanup=true. Must be positive.
+         */
+        private @Nullable Duration archiveRetention;
 
         public @Nullable String getName() {
             return this.name;
@@ -250,6 +272,22 @@ public class PgmqProperties {
 
         public void setNotifyThrottle(@Nullable Duration notifyThrottle) {
             this.notifyThrottle = notifyThrottle;
+        }
+
+        public boolean isArchiveCleanup() {
+            return this.archiveCleanup;
+        }
+
+        public void setArchiveCleanup(boolean archiveCleanup) {
+            this.archiveCleanup = archiveCleanup;
+        }
+
+        public @Nullable Duration getArchiveRetention() {
+            return this.archiveRetention;
+        }
+
+        public void setArchiveRetention(@Nullable Duration archiveRetention) {
+            this.archiveRetention = archiveRetention;
         }
     }
 
@@ -856,6 +894,92 @@ public class PgmqProperties {
 
         public void setRefreshIntervals(Map<String, Duration> refreshIntervals) {
             this.refreshIntervals = refreshIntervals;
+        }
+    }
+
+    /** Archive cleanup settings. */
+    public static class ArchiveCleanup {
+
+        /**
+         * Whether to delete old archived messages of the queues that set
+         * pgmq.queues[].archive-cleanup=true. Every instance schedules the cleanup, and an advisory
+         * lock lets one of them run it at a time.
+         */
+        private boolean enabled;
+
+        /** How long archived messages are kept, unless a queue sets archive-retention. Must be positive. */
+        private Duration retention = Duration.ofDays(7);
+
+        /**
+         * Delay between the end of one cleanup run and the start of the next. The first run starts
+         * one minute after startup, or after this interval when it is shorter. Must be positive.
+         */
+        private Duration interval = Duration.ofHours(1);
+
+        /**
+         * Most archived messages one DELETE statement removes. Each batch is its own transaction,
+         * so this bounds lock time and WAL per statement. Must be positive.
+         */
+        private int batchSize = ArchiveCleanupOptions.DEFAULT_BATCH_SIZE;
+
+        /**
+         * Advisory lock key shared by every application that cleans archives in this database. Must
+         * lie outside the 32-bit integer range, which PGMQ's own advisory locks use.
+         */
+        private long lockKey = ArchiveCleanupOptions.DEFAULT_LOCK_KEY;
+
+        /**
+         * How the lock is held: session keeps one lock for a whole run; transaction takes it in every
+         * batch's transaction, and is required behind a transaction-mode pooler such as PgBouncer.
+         */
+        private ArchiveLockScope lockScope = ArchiveLockScope.SESSION;
+
+        public boolean isEnabled() {
+            return this.enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getRetention() {
+            return this.retention;
+        }
+
+        public void setRetention(Duration retention) {
+            this.retention = retention;
+        }
+
+        public Duration getInterval() {
+            return this.interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public int getBatchSize() {
+            return this.batchSize;
+        }
+
+        public void setBatchSize(int batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        public long getLockKey() {
+            return this.lockKey;
+        }
+
+        public void setLockKey(long lockKey) {
+            this.lockKey = lockKey;
+        }
+
+        public ArchiveLockScope getLockScope() {
+            return this.lockScope;
+        }
+
+        public void setLockScope(ArchiveLockScope lockScope) {
+            this.lockScope = lockScope;
         }
     }
 }

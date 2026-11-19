@@ -311,6 +311,29 @@ Each bound queue is consumed like any other. A routing key that matches no bindi
 and returns `0`. `listTopicBindings()`, `unbindTopic(...)` and `queuesRoutedBy(routingKey)` manage
 and inspect the bindings.
 
+## Archive retention
+
+PGMQ never prunes a queue's archive, so under `acknowledge-mode=archive` it grows for ever. Opt a
+queue in and the starter removes old archived messages on a schedule - in bounded batches, under an
+advisory lock, so one instance cleans at a time however many run:
+
+```yaml
+pgmq:
+  archive-cleanup:
+    enabled: true
+    retention: 7d                 # default for every opted-in queue
+  queues:
+    - name: orders
+      archive-cleanup: true
+    - name: audit
+      archive-cleanup: true
+      archive-retention: 90d
+```
+
+`pgmq.purgeArchive(queue, retention, limit)` does one batch on demand. See
+[archive cleanup](docs/CONFIGURATION.md#archive-cleanup-pgmqarchive-cleanup) for the lock scope to use
+behind PgBouncer.
+
 ## Configuration reference
 
 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** documents every property, builder option, header,
@@ -337,12 +360,13 @@ pgmq:
 | Group | Properties |
 |---|---|
 | General | `pgmq.enabled`, `pgmq.datasource`, `pgmq.create-extension`, `pgmq.verify-on-startup`, `pgmq.minimum-version` |
-| Queues | `pgmq.queues[].name`, `.kind`, `.partition-interval`, `.retention-interval`, `.fifo-index`, `.notify-on-insert`, `.notify-throttle` |
+| Queues | `pgmq.queues[].name`, `.kind`, `.partition-interval`, `.retention-interval`, `.fifo-index`, `.notify-on-insert`, `.notify-throttle`, `.archive-cleanup`, `.archive-retention` |
 | Producer | `pgmq.producer.default-headers`, `pgmq.producer.max-batch-size` |
 | Consumer | `pgmq.consumer.concurrency`, `batch-size`, `visibility-timeout`, `poll-delay`, `max-poll-delay`, `poll-jitter`, `long-poll`, `wake-up`, `consume-mode`, `acknowledge-mode`, `failure-action`, `retry-delay`, `retry-multiplier`, `max-retry-delay`, `max-attempts`, `non-retryable-exceptions`, `dead-letter-queue`, `transactional`, `transaction-timeout`, `extend-lease`, `batch-acknowledgements`, `ack-batch-size`, `shutdown-timeout`, `group-ordered`, `group-strategy` |
 | Declared consumers | `pgmq.consumers.<name>.handler`, `.queue`, `.payload-type`, `.transaction-manager`, `.auto-startup`, plus any `pgmq.consumer.*` property to override |
 | Health | `pgmq.health.enabled`, `pgmq.health.queues`, `pgmq.health.max-queue-depth` |
 | Metrics | `pgmq.metrics.enabled`, `pgmq.metrics.queues`, `pgmq.metrics.refresh-interval`, `pgmq.metrics.refresh-intervals` |
+| Archive cleanup | `pgmq.archive-cleanup.enabled`, `retention`, `interval`, `batch-size`, `lock-key`, `lock-scope` |
 
 Containers come from two places, and `pgmq.consumer.*` feeds both. Declare one in your own code
 from the `ConsumerOptions` bean, which holds the `pgmq.consumer.*` defaults - see
@@ -356,8 +380,8 @@ Invalid values fail at startup with a message naming the property.
 ## Observability
 
 Micrometer is optional; the library degrades gracefully without it. Meters are tagged with `queue`:
-counters for sent, received, acknowledged, failed, poison and dead-lettered messages and for failed
-polls; timers for send and handler duration; and, for `pgmq.metrics.queues`, gauges for depth,
+counters for sent, received, acknowledged, failed, poison and dead-lettered messages, for failed
+polls and for the archive cleanup; timers for send and handler duration; and, for `pgmq.metrics.queues`, gauges for depth,
 visible depth and oldest-message age. Consumer meters are attached to every listener container
 bean automatically. The [full list](docs/CONFIGURATION.md#meters) gives tags and meanings.
 

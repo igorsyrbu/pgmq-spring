@@ -64,6 +64,9 @@ pgmq:
       fifo-index: true        # for group-ordered consumers
     - name: notifications
       notify-on-insert: true  # for consumers with wake-up=notify
+    - name: audit_events
+      archive-cleanup: true   # with pgmq.archive-cleanup.enabled=true
+      archive-retention: 30d
 ```
 
 | Field | Type | Default | Description |
@@ -75,6 +78,8 @@ pgmq:
 | `notify-on-insert` | boolean | `false` | Make PGMQ notify on every insert into this queue (`pgmq.enable_notify_insert`), which consumers with `wake-up=notify` wait for. Enabled at startup only when it is off, or when `notify-throttle` is set and differs from the current one, because enabling recreates a trigger that briefly locks the table against inserts. `false` leaves the queue's current setting alone. Requires PGMQ 1.10.0; startup fails on an older one. |
 | `notify-throttle` | duration | *unset* | With `notify-on-insert`, at most one notification per this interval. Unset keeps the queue's current throttle, or PGMQ's default of 250ms when notifications are being enabled. PGMQ **drops** the notifications of inserts within it rather than delaying them; a `notify` consumer covers that by polling briefly after every wake-up. `0` disables throttling. |
 | `fifo-index` | boolean | `false` | Also create the index PGMQ's grouped reads use. Enable it for every queue consumed with `group-ordered=true`; without it each grouped poll scans the table. Requires PGMQ 1.10.0. |
+| `archive-cleanup` | boolean | `false` | Let the [archive cleanup](#archive-cleanup-pgmqarchive-cleanup) remove this queue's old archived messages. Takes effect only with `pgmq.archive-cleanup.enabled=true`. Not allowed with `kind: partitioned`, whose `retention-interval` already drops old archive partitions; startup fails. |
+| `archive-retention` | duration | *`pgmq.archive-cleanup.retention`* | How long this queue's archived messages are kept. Requires `archive-cleanup: true`, or startup fails. Must be positive. |
 
 Creation is idempotent, so the list is safe to apply on every start. An existing queue is left
 alone - changing `kind` does not convert it. When several instances start together, a failed
@@ -160,6 +165,44 @@ The container is a bean named `pgmqConsumer-<name>`, so it can be looked up to p
 it. It starts and stops with the application, and the Micrometer listener is attached to it as to
 any container bean. Invalid options fail startup with a message naming the entry, such as
 `pgmq.consumers.orders: failureAction=DEAD_LETTER requires deadLetterQueue to be set`.
+
+### Archive cleanup (`pgmq.archive-cleanup.*`)
+
+PGMQ never deletes from a queue's archive table, `pgmq.a_<queue>`, so under
+`acknowledge-mode=archive` it grows by one row per message for ever. With the cleanup enabled, every
+instance schedules a run, and a Postgres advisory lock lets one of them clean at a time. A run
+deletes, from each queue that sets `archive-cleanup: true`, the messages archived longer ago than
+its retention, oldest first, in batches that are each their own transaction. It never touches the
+queue table. A queue that does not exist is logged once and skipped, a queue whose cleanup fails is
+logged and retried on the next run, and stopping the application ends a run between two batches.
+
+```yaml
+pgmq:
+  archive-cleanup:
+    enabled: true
+    retention: 7d
+  queues:
+    - name: orders
+      archive-cleanup: true
+    - name: audit
+      archive-cleanup: true
+      archive-retention: 90d
+```
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `pgmq.archive-cleanup.enabled` | boolean | `false` | Schedule the cleanup. Off by default, so archives are left untouched until you opt in. |
+| `pgmq.archive-cleanup.retention` | duration | `7d` | How long archived messages are kept, unless a queue sets `archive-retention`. Must be positive. |
+| `pgmq.archive-cleanup.interval` | duration | `1h` | Delay between the end of one run and the start of the next. The first run starts one minute after startup, or after the interval when that is shorter. Must be positive. |
+| `pgmq.archive-cleanup.batch-size` | int | `10000` | Most archived messages one `DELETE` removes. Each batch is its own transaction, which bounds lock time and WAL per statement. The deletes use the index PGMQ keeps on `archived_at`. Must be positive. |
+| `pgmq.archive-cleanup.lock-key` | long | `7263527312` | Advisory lock key shared by every application that cleans archives in this database. Applications cleaning different queues may share it or not; sharing only serializes their runs. Must lie outside the 32-bit integer range, which PGMQ's own advisory locks use. |
+| `pgmq.archive-cleanup.lock-scope` | enum | `session` | `session` holds one lock for a whole run on a connection of its own, so exactly one instance cleans at a time. `transaction` takes the lock inside every batch's transaction instead; use it behind a transaction-mode pooler such as PgBouncer, where a session lock and its release can reach different server connections. Instances may then alternate batches, but never delete at the same moment. |
+
+The cleanup deletes through the `PgmqOperations` bean and takes its lock on the `DataSource` PGMQ is
+configured with, so an application-supplied client must use that same `DataSource`. It needs only
+`DELETE` on the archive tables. To clean outside the scheduler, call
+`PgmqOperations.purgeArchive(queue, retention, limit)`, one bounded statement, or
+`ArchiveCleaner.clean(...)`, which batches and locks the same way the scheduler does.
 
 ### Health (`pgmq.health.*`)
 
@@ -346,6 +389,9 @@ outside the application context needs `.listener(pgmqMetrics)` instead.
 | `pgmq.queue.length` | gauge | | Messages in the queue, visible or not (`pgmq.metrics.queues` only). |
 | `pgmq.queue.visible.length` | gauge | | Messages available to read now. |
 | `pgmq.queue.oldest.message.age` | gauge (seconds) | | Age of the oldest message. |
+| `pgmq.archive.cleanup.deleted` | counter | | Archived messages removed by the archive cleanup. |
+| `pgmq.archive.cleanup.errors` | counter | `exception` | Queues whose archive cleanup failed in a run. |
+| `pgmq.archive.cleanup.runs` | counter | `outcome` = `completed`/`skipped`/`stopped` | Cleanup runs; no `queue` tag. `skipped` means another instance held the lock. |
 
 ## Health details
 
@@ -373,7 +419,8 @@ Every bean is `@ConditionalOnMissingBean`; declare your own to replace it.
 | `ConsumerOptions` | Bound from `pgmq.consumer.*`. |
 | `PgmqInitializer` | Startup verification and queue creation. |
 | `PgmqHealthIndicator` (name `pgmqHealthIndicator`) | See above. |
-| `PgmqMetrics`, `PgmqQueueGauges` | Micrometer meters. A `PgmqMetrics` bean of your own is attached to the `PgmqTemplate` and to every container, as long as it is the only one. |
+| `PgmqMetrics`, `PgmqQueueGauges` | Micrometer meters. A `PgmqMetrics` bean of your own is attached to the `PgmqTemplate`, to every container and to the archive cleaner, as long as it is the only one. |
+| `ArchiveCleaner`, `ArchiveCleanupScheduler` | With `pgmq.archive-cleanup.enabled=true`: the cleaner built from `pgmq.archive-cleanup.*`, and its schedule over the queues that opt in. |
 
 Declared consumers are not covered by this:
 
@@ -397,6 +444,8 @@ Budget, per application instance:
   handler when `transactional`, and for the whole window when `long-poll` is set;
 - plus one while a lease is being refreshed (`extend-lease`), per container;
 - plus one held for as long as it runs, per container with `wake-up=notify`;
+- plus, during an archive cleanup run, two with `lock-scope=session` (the lock's and the batch's)
+  or one with `transaction`;
 - plus whatever the application itself uses.
 
 Too small a pool shows up as rising `hikaricp.connections.pending` and connection-acquire time,

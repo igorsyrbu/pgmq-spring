@@ -109,6 +109,21 @@ public interface PgmqOperations {
      */
     long purgeQueue(String queue);
 
+    /**
+     * Deletes messages from the queue's archive that were archived more than {@code retention} ago,
+     * oldest first and at most {@code limit} of them. PGMQ never removes archived messages itself,
+     * so without this an archive grows for as long as messages are archived.
+     *
+     * <p>This is one bounded statement: call it again while it returns {@code limit}, or let an
+     * {@link io.github.pgmqspring.core.archive.ArchiveCleaner} do that under a lock shared by every
+     * application instance.
+     *
+     * @param retention how long an archived message is kept; zero removes every archived message
+     * @param limit the most messages to remove in this call
+     * @return the number of archived messages removed
+     */
+    int purgeArchive(String queue, Duration retention, int limit);
+
     /** Whether a queue with this name exists. */
     boolean queueExists(String queue);
 
