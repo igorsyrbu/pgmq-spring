@@ -204,6 +204,32 @@ configured with, so an application-supplied client must use that same `DataSourc
 `PgmqOperations.purgeArchive(queue, retention, limit)`, one bounded statement, or
 `ArchiveCleaner.clean(...)`, which batches and locks the same way the scheduler does.
 
+#### Database-side alternatives
+
+Retention can also run in the database, with no application involved:
+
+- **`pg_partman`**: create the queue as `kind: partitioned` with a time-based `partition-interval`
+  and a `retention-interval`, and `pg_partman` drops whole archive partitions as they age - no
+  deletes and no dead tuples. `pg_partman` must be installed and its `run_maintenance()` scheduled
+  (its background worker, or `pg_cron`), and retention is only as fine as the partition interval.
+  An existing queue's archive can be converted with
+  `select pgmq.convert_archive_partitioned('orders', '1 day', '30 days');`. That is a schema change
+  to run deliberately: it renames the current archive to `a_orders_old` - its rows are not moved -
+  and with time-based partitions the new archive has no primary key on `msg_id`.
+- **`pg_cron`**: schedule the same batched delete the cleanup issues, one job per queue:
+
+  ```sql
+  select cron.schedule('pgmq-archive-orders', '15 * * * *', $$
+    delete from pgmq.a_orders where msg_id in (
+      select msg_id from pgmq.a_orders
+      where archived_at < now() - interval '7 days'
+      order by archived_at limit 10000)
+  $$);
+  ```
+
+  `pg_cron` runs one instance of a job at a time, so no lock is needed; a backlog larger than the
+  limit is worked off over several runs. `pg_cron` is not part of the PGMQ images.
+
 ### Health (`pgmq.health.*`)
 
 | Property | Type | Default | Description |
