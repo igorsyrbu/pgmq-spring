@@ -207,7 +207,7 @@ ConsumerOptions.builder()
     .deadLetterQueue("orders_dlq")
     .transactional(true)
     .extendLease(true)                       // keep the batch leased until each message is settled
-    .shutdownTimeout(Duration.ofSeconds(30))
+    .shutdownTimeout(Duration.ofSeconds(25))  // below Spring's 30s shutdown phase
     .build();
 ```
 

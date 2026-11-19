@@ -502,10 +502,10 @@ public class PgmqProperties {
 
         /**
          * How long shutdown waits for in-flight handlers before interrupting them. Keep it below
-         * spring.lifecycle.timeout-per-shutdown-phase. Must not be negative.
+         * spring.lifecycle.timeout-per-shutdown-phase, 30s by default. Must not be negative.
          */
         @DurationUnit(ChronoUnit.SECONDS)
-        private Duration shutdownTimeout = Duration.ofSeconds(30);
+        private Duration shutdownTimeout = Duration.ofSeconds(25);
 
         public int getConcurrency() {
             return this.concurrency;

@@ -377,7 +377,10 @@ public final class ConsumerOptions {
 
         private @Nullable Integer ackBatchSize;
 
-        private Duration shutdownTimeout = Duration.ofSeconds(30);
+        // Below Spring's default timeout-per-shutdown-phase of 30s, so that a slow drain is cut short by
+        // the container itself - interrupting its handlers - before Spring gives up on the phase and
+        // moves on to closing the DataSource underneath them.
+        private Duration shutdownTimeout = Duration.ofSeconds(25);
 
         /** Number of concurrent polling loops. Each one holds a JDBC connection while it reads. */
         public Builder concurrency(int value) {
@@ -685,9 +688,10 @@ public final class ConsumerOptions {
         }
 
         /**
-         * How long {@code stop()} waits for in-flight handlers to finish. Handlers still running
-         * after this are interrupted, and their messages are redelivered once their lease lapses.
-         * In a Spring application keep it below {@code spring.lifecycle.timeout-per-shutdown-phase}.
+         * How long {@code stop()} waits for in-flight handlers to finish; 25 seconds by default.
+         * Handlers still running after this are interrupted, and their messages are redelivered once
+         * their lease lapses. In a Spring application keep it below
+         * {@code spring.lifecycle.timeout-per-shutdown-phase}, 30 seconds by default.
          */
         public Builder shutdownTimeout(Duration value) {
             this.shutdownTimeout = value;
