@@ -431,6 +431,14 @@ Declared consumers are not covered by this:
 
 ## Durations and PGMQ's whole seconds
 
+A duration property accepts a unit suffix, such as `30s`, `500ms` or `7d`, or an ISO-8601 value
+such as `PT30S`. A **bare number** is read in seconds for the properties measured in seconds
+or longer - `visibility-timeout`, `long-poll`, `retry-delay`, `max-retry-delay`,
+`transaction-timeout`, `shutdown-timeout`, `archive-retention` and `pgmq.archive-cleanup.retention`
+and `.interval` - so `visibility-timeout: 30` is 30 seconds, not Spring's default of 30
+milliseconds. Every other duration property, such as `poll-delay` or `notify-throttle`, reads a bare
+number in milliseconds. A suffix is never ambiguous.
+
 PGMQ takes visibility timeouts, delays and long-poll windows in whole seconds. The library rounds
 **up** - `500ms` becomes 1 second, never 0 - because truncation would make a message visible to
 every other consumer the instant it was read. Values too large for an `int` saturate. The

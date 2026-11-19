@@ -261,6 +261,31 @@ class DeclaredConsumersTests {
     }
 
     @Test
+    void bareNumbersAreSecondsForSecondBasedDurationsAndMillisecondsForPollDelays() {
+        String queue = queue("declared_units");
+        this.runner.withPropertyValues(
+                "pgmq.queues[0].name=" + queue,
+                "pgmq.consumer.visibility-timeout=30",
+                "pgmq.consumer.retry-delay=2",
+                "pgmq.consumer.poll-delay=250",
+                "pgmq.consumers.orders.queue=" + queue,
+                "pgmq.consumers.orders.handler=orderHandler",
+                "pgmq.consumers.orders.shutdown-timeout=7",
+                "pgmq.consumers.orders.max-poll-delay=900").run((context) -> {
+                    ConsumerOptions defaults = context.getBean(ConsumerOptions.class);
+                    assertThat(defaults.getVisibilityTimeout()).isEqualTo(Duration.ofSeconds(30));
+                    assertThat(defaults.getRetryDelay()).isEqualTo(Duration.ofSeconds(2));
+                    assertThat(defaults.getPollDelay()).isEqualTo(Duration.ofMillis(250));
+
+                    ConsumerOptions declared = context.getBean("pgmqConsumer-orders",
+                            PgmqMessageListenerContainer.class).getOptions();
+                    assertThat(declared.getVisibilityTimeout()).isEqualTo(Duration.ofSeconds(30));
+                    assertThat(declared.getShutdownTimeout()).isEqualTo(Duration.ofSeconds(7));
+                    assertThat(declared.getMaxPollDelay()).isEqualTo(Duration.ofMillis(900));
+                });
+    }
+
+    @Test
     void aTransactionalConsumerGetsTheTransactionManagerOfPgmqsOwnDataSource() {
         String queue = queue("declared_tx_queues_db");
         new ApplicationContextRunner()

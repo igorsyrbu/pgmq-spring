@@ -19,6 +19,7 @@
 package io.github.pgmqspring.autoconfigure;
 
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.convert.DurationUnit;
 
 import io.github.pgmqspring.core.QueueKind;
 import io.github.pgmqspring.core.archive.ArchiveCleanupOptions;
@@ -216,6 +218,7 @@ public class PgmqProperties {
          * How long this queue's archived messages are kept, overriding
          * pgmq.archive-cleanup.retention. Requires archive-cleanup=true. Must be positive.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private @Nullable Duration archiveRetention;
 
         public @Nullable String getName() {
@@ -343,6 +346,7 @@ public class PgmqProperties {
          * worst case - and, with batch-size above 1, the whole batch, since the lease starts at the
          * read. Rounded up to whole seconds. Must be positive.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private Duration visibilityTimeout = Duration.ofSeconds(30);
 
         /**
@@ -369,6 +373,7 @@ public class PgmqProperties {
          * JDBC connection per concurrent consumer for the whole window, so size the pool for at
          * least concurrency connections plus the application's own needs. At least 1s when set.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private @Nullable Duration longPoll;
 
         /**
@@ -423,6 +428,7 @@ public class PgmqProperties {
          * attempts left. Zero leaves the existing lease to expire instead. Rounded up to whole
          * seconds; must not be negative.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private Duration retryDelay = Duration.ofSeconds(5);
 
         /**
@@ -436,6 +442,7 @@ public class PgmqProperties {
          * Upper bound for the retry delay grown by retry-multiplier. Unset leaves it uncapped.
          * Must not be shorter than retry-delay.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private @Nullable Duration maxRetryDelay;
 
         /**
@@ -470,6 +477,7 @@ public class PgmqProperties {
          * boundaries only. Keep it shorter than visibility-timeout. Rounded up to whole seconds.
          * Unset means no timeout. Requires transactional.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private @Nullable Duration transactionTimeout;
 
         /**
@@ -496,6 +504,7 @@ public class PgmqProperties {
          * How long shutdown waits for in-flight handlers before interrupting them. Keep it below
          * spring.lifecycle.timeout-per-shutdown-phase. Must not be negative.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private Duration shutdownTimeout = Duration.ofSeconds(30);
 
         public int getConcurrency() {
@@ -908,12 +917,14 @@ public class PgmqProperties {
         private boolean enabled;
 
         /** How long archived messages are kept, unless a queue sets archive-retention. Must be positive. */
+        @DurationUnit(ChronoUnit.SECONDS)
         private Duration retention = Duration.ofDays(7);
 
         /**
          * Delay between the end of one cleanup run and the start of the next. The first run starts
          * one minute after startup, or after this interval when it is shorter. Must be positive.
          */
+        @DurationUnit(ChronoUnit.SECONDS)
         private Duration interval = Duration.ofHours(1);
 
         /**
