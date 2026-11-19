@@ -280,10 +280,22 @@ cannot be delivered - poison, or a payload that does not convert - rolls the who
 back too, so that it can be retried, archived or dead-lettered on its restored row: a popped row
 cannot be passed to `pgmq.archive`. When dead-lettering is the fate of every such message in a
 popped batch, they are dead-lettered inside the popping transaction instead, so that no other
-consumer can pop them between the rollback and the move and dead-letter them a second time. What
+consumer can pop them between the rollback and the move and dead-letter them a second time. The
+retry statement only counts the attempt while `read_ct` is still the value the message was popped
+with, so a consumer that popped it in that window and failed in turn does not get it counted twice.
+What
 cannot be counted is a handler that kills the JVM before the rollback; that message is retried for
 ever. `pop` takes its rows `FOR UPDATE SKIP LOCKED` on
 every supported version, so an uncommitted pop is skipped by every other consumer.
+
+### Dead-lettering moves a message at most once
+
+With a transaction manager, a dead-letter move deletes the original first and sends the copy only
+if the delete removed a row. A message whose lease lapsed, or whose pop rolled back, may meanwhile
+have been taken by another consumer: if that consumer committed, the row is gone and nothing is
+sent; if it is still running, the delete waits for its transaction. So no message is both handled
+and dead-lettered, or dead-lettered twice. Without a transaction manager the copy is sent first, so
+that a crash in between duplicates rather than loses it.
 
 ### Leases cover the batch
 

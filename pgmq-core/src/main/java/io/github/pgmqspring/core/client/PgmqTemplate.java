@@ -998,6 +998,15 @@ public class PgmqTemplate implements PgmqOperations {
         onQueue(queue, () -> this.jdbcTemplate.update(sql, seconds(delay), messageId));
     }
 
+    @Override
+    public boolean retryAfterRollback(String queue, long messageId, int readCount, Duration delay) {
+        QueueNames.validate(queue);
+        String sql = "update " + table("q_", queue) + " set read_ct = read_ct + 1, "
+                + "vt = clock_timestamp() + ?::integer * interval '1 second' "
+                + "where msg_id = ?::bigint and read_ct = ?::integer";
+        return onQueue(queue, () -> this.jdbcTemplate.update(sql, seconds(delay), messageId, readCount)) == 1;
+    }
+
     /**
      * One of the queue's tables ({@code q_} or {@code a_}) as a quoted identifier, named the way
      * {@code pgmq.format_table_name} does.

@@ -1036,7 +1036,7 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
                         return;
                     }
                     popped.undeliverable.forEach((undeliverable) -> sendToDeadLetterQueue(undeliverable.message(),
-                            undeliverable.reason(), undeliverable.error()));
+                            undeliverable.reason(), undeliverable.error(), true));
                     popped.deadLetteredInTransaction = true;
                 }
                 if (!popped.deliverable.isEmpty()) {
@@ -1353,7 +1353,8 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
                 Duration delay = this.options.retryDelayAfter(message.readCount());
                 if (this.options.getConsumeMode() == ConsumeMode.TRANSACTIONAL_POP) {
                     // The rollback left the message uncounted and visible at once, even with no delay.
-                    this.pgmq.retryAfterRollback(this.queue, message.id(), delay);
+                    // Its read count as popped is one less than the attempt presented to the handler.
+                    this.pgmq.retryAfterRollback(this.queue, message.id(), message.readCount() - 1, delay);
                     scheduleWakeUp(delay);
                     return;
                 }
@@ -1374,8 +1375,9 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
     }
 
     private void moveToDeadLetterQueue(PgmqMessage<?> message, String reason, @Nullable Throwable error) {
-        sendToDeadLetterQueue(message, reason, error);
-        reportDeadLettered(message, reason);
+        if (sendToDeadLetterQueue(message, reason, error, false)) {
+            reportDeadLettered(message, reason);
+        }
     }
 
     private void reportDeadLettered(PgmqMessage<?> message, String reason) {
@@ -1388,8 +1390,18 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
     /**
      * Sends a copy with failure headers to the dead-letter queue and deletes the original, in one
      * transaction when a transaction manager is available - joining the caller's, if there is one.
+     *
+     * <p>In a transaction the original is deleted first, and nothing is sent when it is already
+     * gone: another consumer took it once its lease lapsed, or after a rolled-back pop, and either
+     * handled it or dead-lettered it itself. A message is therefore dead-lettered at most once.
+     * Without a transaction the copy is sent first, so a crash in between duplicates the message
+     * rather than losing it.
+     *
+     * @param popped whether this transaction already removed the original with {@code pop}
+     * @return whether the message was moved
      */
-    private void sendToDeadLetterQueue(PgmqMessage<?> message, String reason, @Nullable Throwable error) {
+    private boolean sendToDeadLetterQueue(PgmqMessage<?> message, String reason, @Nullable Throwable error,
+            boolean popped) {
         String deadLetterQueue = this.options.getDeadLetterQueue();
         if (deadLetterQueue == null) {
             throw new IllegalStateException("no dead-letter queue configured for queue '" + this.queue + "'");
@@ -1412,18 +1424,25 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
                 headers.put(DeadLetterHeaders.EXCEPTION_MESSAGE, truncate(exceptionMessage));
             }
         }
-        Runnable move = () -> {
+        TransactionTemplate template = this.deadLetterTransactionTemplate;
+        if (template == null) {
             this.pgmq.sendRaw(deadLetterQueue, message.rawPayload(), SendOptions.headers(headers));
             this.pgmq.delete(this.queue, message.id());
-        };
-        TransactionTemplate template = this.deadLetterTransactionTemplate;
-        if (template != null) {
-            // Atomic: the message is never both dead-lettered and left behind.
-            template.executeWithoutResult((status) -> move.run());
+            return true;
         }
-        else {
-            move.run();
+        Boolean moved = template.execute((status) -> {
+            if (!popped && !this.pgmq.delete(this.queue, message.id())) {
+                return false;
+            }
+            this.pgmq.sendRaw(deadLetterQueue, message.rawPayload(), SendOptions.headers(headers));
+            return true;
+        });
+        if (!Boolean.TRUE.equals(moved)) {
+            logger.info("Message " + message.id() + " on queue '" + this.queue + "' was not dead-lettered: another "
+                    + "consumer has already taken it off the queue");
+            return false;
         }
+        return true;
     }
 
     // ---------------------------------------------------------------------

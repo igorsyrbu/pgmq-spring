@@ -427,6 +427,19 @@ public interface PgmqOperations {
      */
     void retryAfterRollback(String queue, long messageId, Duration delay);
 
+    /**
+     * As {@link #retryAfterRollback(String, long, Duration)}, but only while the message's
+     * {@code read_ct} is still {@code readCount}, the value it was popped with.
+     *
+     * <p>A rolled-back message is visible at once, so another consumer can pop it before this runs.
+     * If that consumer fails and counts its own attempt first, this counts nothing more; if it is
+     * still handling the message, this waits for its transaction, and does nothing if it committed.
+     * An attempt is therefore never counted twice.
+     *
+     * @return whether the attempt was counted
+     */
+    boolean retryAfterRollback(String queue, long messageId, int readCount, Duration delay);
+
     // ---------------------------------------------------------------------
     // Introspection
     // ---------------------------------------------------------------------
