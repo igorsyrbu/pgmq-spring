@@ -30,7 +30,11 @@ import java.util.List;
  */
 public interface PgmqClientListener {
 
-    /** Messages were successfully written to {@code queue}. */
+    /**
+     * Messages were successfully written to {@code queue}. A send inside a transaction is reported
+     * after the transaction commits, and not at all if it rolls back; {@code duration} is still the
+     * time the send itself took.
+     */
     default void onSent(String queue, List<Long> messageIds, Duration duration) {
     }
 }

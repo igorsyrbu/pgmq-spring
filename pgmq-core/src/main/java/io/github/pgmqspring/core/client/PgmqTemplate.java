@@ -52,6 +52,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.ResourceTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.Assert;
@@ -1104,9 +1105,29 @@ public class PgmqTemplate implements PgmqOperations {
     // Internals
     // ---------------------------------------------------------------------
 
+    /**
+     * Reports a send to the listener - once the surrounding transaction commits, when the send took
+     * part in one, so that a rolled-back send, which never reaches the queue, is not reported.
+     */
     private void notifySent(String queue, List<Long> ids, long startedAtNanos) {
+        Duration duration = Duration.ofNanos(System.nanoTime() - startedAtNanos);
+        DataSource dataSource = this.jdbcTemplate.getDataSource();
+        if (dataSource != null && TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.hasResource(dataSource)) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    callSentListener(queue, ids, duration);
+                }
+            });
+            return;
+        }
+        callSentListener(queue, ids, duration);
+    }
+
+    private void callSentListener(String queue, List<Long> ids, Duration duration) {
         try {
-            this.clientListener.onSent(queue, ids, Duration.ofNanos(System.nanoTime() - startedAtNanos));
+            this.clientListener.onSent(queue, ids, duration);
         }
         catch (RuntimeException ex) {
             logger.warn("A PgmqClientListener callback failed for queue '" + queue + "'", ex);

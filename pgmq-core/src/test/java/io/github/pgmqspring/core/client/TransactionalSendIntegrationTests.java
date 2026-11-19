@@ -18,8 +18,10 @@
 
 package io.github.pgmqspring.core.client;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -183,5 +185,31 @@ class TransactionalSendIntegrationTests {
         assertThat(duplicates).as("no message delivered to two consumers concurrently").isEmpty();
         assertThat(seen).hasSize(messageCount);
         assertThat(pgmq.metrics(queue).queueLength()).isZero();
+    }
+
+    @Test
+    void aSendIsReportedToTheListenerOnlyOnceItsTransactionCommits() {
+        String queue = newQueue("tx_listener");
+        List<String> reported = new CopyOnWriteArrayList<>();
+        PgmqTemplate listened = new PgmqTemplate(dataSource, pgmq.getPayloadConverter());
+        listened.setClientListener(new PgmqClientListener() {
+            @Override
+            public void onSent(String q, List<Long> messageIds, Duration duration) {
+                reported.add(q + ":" + messageIds.size());
+            }
+        });
+
+        transactionTemplate.executeWithoutResult((status) -> {
+            listened.send(queue, "committed");
+            listened.sendBatch(queue, List.of("a", "b"));
+            assertThat(reported).as("nothing reported before the commit").isEmpty();
+        });
+        assertThatRuntimeException().isThrownBy(() -> transactionTemplate.executeWithoutResult((status) -> {
+            listened.send(queue, "rolled back");
+            throw new IllegalStateException("roll back");
+        }));
+        listened.send(queue, "outside a transaction");
+
+        assertThat(reported).containsExactly(queue + ":1", queue + ":2", queue + ":1");
     }
 }

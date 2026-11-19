@@ -377,7 +377,7 @@ outside the application context needs `.listener(pgmqMetrics)` instead.
 
 | Meter | Type | Extra tags | Meaning |
 |---|---|---|---|
-| `pgmq.messages.sent` | counter | | Messages written, counted once per send call after all its chunks. |
+| `pgmq.messages.sent` | counter | | Messages written, counted once per send call after all its chunks; inside a transaction, once it commits, so a rolled-back send is not counted. |
 | `pgmq.send.duration` | timer | | One send call: a batch is one sample, recorded after all its chunks when it is split by `max-batch-size`. |
 | `pgmq.messages.received` | counter | | Messages read by a container. |
 | `pgmq.messages.acknowledged` | counter | | Handler returned normally. |
