@@ -196,6 +196,16 @@ public class PgmqMessageListenerContainer<T> implements SmartLifecycle, AutoClos
                     "transactional processing was requested for queue '" + this.queue
                             + "' but no PlatformTransactionManager was supplied");
         }
+        if (transactionManager != null && this.pgmq instanceof PgmqTemplate template
+                && Boolean.FALSE.equals(template.sharesTransactionsWith(transactionManager))) {
+            String problem = "The PlatformTransactionManager given for queue '" + this.queue + "' manages a "
+                    + "different DataSource than the PgmqTemplate, so its transactions do not cover PGMQ's statements";
+            if (this.options.isTransactional()) {
+                throw new IllegalArgumentException(problem + ": a handler's writes and its acknowledgement would not "
+                        + "commit together. Supply the transaction manager of the PgmqTemplate's DataSource");
+            }
+            logger.warn(problem + ", and dead-lettering is not atomic");
+        }
         if (this.options.getFailureAction() == FailureAction.DEAD_LETTER && transactionManager == null) {
             logger.warn("Queue '" + this.queue + "' dead-letters without a PlatformTransactionManager. "
                     + "The send to the dead-letter queue and the delete from the source queue cannot be made "

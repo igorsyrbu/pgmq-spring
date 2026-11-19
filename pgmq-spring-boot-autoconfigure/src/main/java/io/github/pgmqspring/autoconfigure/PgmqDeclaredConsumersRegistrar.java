@@ -20,6 +20,7 @@ package io.github.pgmqspring.autoconfigure;
 
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
@@ -41,6 +42,7 @@ import org.springframework.util.StringUtils;
 
 import io.github.pgmqspring.core.QueueNames;
 import io.github.pgmqspring.core.client.PgmqOperations;
+import io.github.pgmqspring.core.client.PgmqTemplate;
 import io.github.pgmqspring.core.consumer.ConsumerOptions;
 import io.github.pgmqspring.core.consumer.PgmqAcknowledgingMessageHandler;
 import io.github.pgmqspring.core.consumer.PgmqBatchMessageHandler;
@@ -163,17 +165,32 @@ class PgmqDeclaredConsumersRegistrar implements BeanDefinitionRegistryPostProces
         catch (IllegalArgumentException ex) {
             throw new IllegalStateException(property + ": " + ex.getMessage(), ex);
         }
-        PgmqMessageListenerContainer<?> container = build(beanFactory.getBean(PgmqOperations.class), queue,
-                payloadType, options, transactionManager(beanFactory, property, consumer), handler, property);
+        PgmqOperations pgmq = beanFactory.getBean(PgmqOperations.class);
+        PgmqMessageListenerContainer<?> container = build(pgmq, queue, payloadType, options,
+                transactionManager(beanFactory, property, consumer, pgmq), handler, property);
         container.setBeanName(beanName);
         container.setAutoStartup(consumer.isAutoStartup());
         return container;
     }
 
+    /**
+     * The named transaction manager or, when none is named, the only one managing the PGMQ client's
+     * {@code DataSource} - so that with pgmq.datasource set to a non-primary data source, the primary
+     * transaction manager, which manages another database, is not picked - and otherwise the unique one.
+     */
     private static @Nullable PlatformTransactionManager transactionManager(ConfigurableListableBeanFactory beanFactory,
-            String property, PgmqProperties.DeclaredConsumer consumer) {
+            String property, PgmqProperties.DeclaredConsumer consumer, PgmqOperations pgmq) {
         String name = consumer.getTransactionManager();
         if (name == null) {
+            if (pgmq instanceof PgmqTemplate template) {
+                List<PlatformTransactionManager> sharing = beanFactory.getBeanProvider(PlatformTransactionManager.class)
+                        .stream()
+                        .filter((candidate) -> Boolean.TRUE.equals(template.sharesTransactionsWith(candidate)))
+                        .toList();
+                if (sharing.size() == 1) {
+                    return sharing.get(0);
+                }
+            }
             return beanFactory.getBeanProvider(PlatformTransactionManager.class).getIfUnique();
         }
         if (!beanFactory.containsBean(name)) {

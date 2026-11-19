@@ -33,8 +33,11 @@ import org.springframework.boot.test.context.assertj.AssertableApplicationContex
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import io.github.pgmqspring.core.PgmqContainerSupport;
 import io.github.pgmqspring.core.PgmqMessage;
@@ -255,6 +258,56 @@ class DeclaredConsumersTests {
                     assertThat(container.isRunning()).isFalse();
                     assertThat(container.getOptions().getFailureAction()).isEqualTo(FailureAction.ARCHIVE);
                 });
+    }
+
+    @Test
+    void aTransactionalConsumerGetsTheTransactionManagerOfPgmqsOwnDataSource() {
+        String queue = queue("declared_tx_queues_db");
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(PgmqAutoConfiguration.class))
+                .withUserConfiguration(TwoDatabasesConfiguration.class, HandlerConfiguration.class)
+                .withPropertyValues(
+                        "pgmq.datasource=queueDataSource",
+                        "pgmq.queues[0].name=" + queue,
+                        "pgmq.consumers.orders.queue=" + queue,
+                        "pgmq.consumers.orders.handler=orderHandler",
+                        "pgmq.consumers.orders.transactional=true").run((context) -> {
+                            assertThat(context).hasNotFailed();
+                            context.getBean(PgmqTemplate.class).send(queue, new Order("tx", 1));
+                            OrderHandler handler = context.getBean(OrderHandler.class);
+                            await().atMost(Duration.ofSeconds(20)).until(() -> handler.received.size() == 1);
+                        });
+    }
+
+    /**
+     * The application's primary database and its transaction manager, plus a second data source for
+     * PGMQ with one of its own - the setup pgmq.datasource exists for.
+     */
+    @Configuration(proxyBeanMethods = false)
+    static class TwoDatabasesConfiguration {
+
+        @Bean
+        @Primary
+        DataSource dataSource() {
+            PostgreSQLContainer database = PgmqContainerSupport.container();
+            return new DriverManagerDataSource(database.getJdbcUrl(), database.getUsername(), database.getPassword());
+        }
+
+        @Bean(destroyMethod = "")
+        DataSource queueDataSource() {
+            return PgmqContainerSupport.dataSource();
+        }
+
+        @Bean
+        @Primary
+        PlatformTransactionManager transactionManager(DataSource dataSource) {
+            return new DataSourceTransactionManager(dataSource);
+        }
+
+        @Bean
+        PlatformTransactionManager queueTransactionManager() {
+            return new DataSourceTransactionManager(queueDataSource());
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

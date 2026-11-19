@@ -49,6 +49,9 @@ import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.ResourceTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.Assert;
@@ -311,6 +314,28 @@ public class PgmqTemplate implements PgmqOperations {
     /** The underlying {@link JdbcTemplate}, for callers that need to issue their own statements. */
     public JdbcTemplate getJdbcTemplate() {
         return this.jdbcTemplate;
+    }
+
+    /**
+     * Whether the transactions of {@code transactionManager} cover this template's statements.
+     *
+     * @return {@code true} when it manages this template's {@code DataSource}, {@code false} when it
+     *     manages a different one, and {@code null} when it manages no {@code DataSource} directly -
+     *     a JPA or JTA transaction manager - so that this cannot be told
+     */
+    public @Nullable Boolean sharesTransactionsWith(PlatformTransactionManager transactionManager) {
+        DataSource own = this.jdbcTemplate.getDataSource();
+        if (own == null || !(transactionManager instanceof ResourceTransactionManager resourceManager)
+                || !(resourceManager.getResourceFactory() instanceof DataSource managed)) {
+            return null;
+        }
+        return unwrap(managed) == unwrap(own);
+    }
+
+    /** {@code DataSourceUtils} binds connections to the target of a transaction-aware proxy, not to the proxy. */
+    private static DataSource unwrap(DataSource dataSource) {
+        return (dataSource instanceof TransactionAwareDataSourceProxy proxy && proxy.getTargetDataSource() != null)
+                ? proxy.getTargetDataSource() : dataSource;
     }
 
     @Override
